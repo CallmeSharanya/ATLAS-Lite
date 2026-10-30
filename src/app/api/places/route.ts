@@ -1,0 +1,95 @@
+import { NextResponse } from "next/server";
+import {
+  createUpload,
+  findDuplicate,
+  generatePlaceId,
+  listPlaces,
+  PlaceAuthError,
+  PlaceInputError,
+  publicPlace,
+  requireUploadCode,
+  savePlace,
+} from "@/lib/places";
+
+export const runtime = "nodejs";
+
+function errorResponse(error: unknown) {
+  if (error instanceof PlaceAuthError) {
+    return NextResponse.json({ error: error.message }, { status: 401 });
+  }
+  if (error instanceof PlaceInputError) {
+    return NextResponse.json({ error: error.message }, { status: 400 });
+  }
+  console.error(error);
+  return NextResponse.json({ error: "Unable to process the places request" }, { status: 500 });
+}
+
+export async function GET() {
+  try {
+    const places = await listPlaces();
+    return NextResponse.json(
+      places
+        .filter((place) => place.status !== "awaiting_upload")
+        .map(publicPlace)
+    );
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    requireUploadCode(request.headers.get("x-upload-code"));
+    const body = await request.json();
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const lat = typeof body.lat === "number" ? body.lat : Number(body.lat);
+    const lng = typeof body.lng === "number" ? body.lng : Number(body.lng);
+    const accuracy =
+      body.accuracy_m === undefined ? undefined : Number(body.accuracy_m);
+
+    if (
+      !name ||
+      name.length > 200 ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180 ||
+      (accuracy !== undefined && (!Number.isFinite(accuracy) || accuracy < 0)) ||
+      body.consent !== true
+    ) {
+      throw new PlaceInputError(
+        "Provide a name, valid coordinates, consent, and an optional valid accuracy"
+      );
+    }
+
+    const duplicate = await findDuplicate(lat, lng);
+    if (duplicate) {
+      return NextResponse.json(
+        { existing: publicPlace(duplicate) },
+        { status: 409 }
+      );
+    }
+
+    const id = generatePlaceId();
+    const upload = await createUpload(id);
+    await savePlace({
+      id,
+      name,
+      lat,
+      lng,
+      ...(accuracy === undefined ? {} : { accuracy_m: accuracy }),
+      status: "awaiting_upload",
+      created_at: new Date().toISOString(),
+      orientation_euler_deg: [0, 0, 0],
+      error: null,
+    });
+    return NextResponse.json({ id, upload }, { status: 201 });
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return NextResponse.json({ error: "Request body must be valid JSON" }, { status: 400 });
+    }
+    return errorResponse(error);
+  }
+}

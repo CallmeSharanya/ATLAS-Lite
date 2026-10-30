@@ -16,6 +16,7 @@
 | `@aws-sdk/client-s3` | ^3 | Apache-2.0 | S3 operations |
 | `@aws-sdk/s3-presigned-post` | ^3 | Apache-2.0 | Presigned POST for uploads |
 | `@aws-sdk/s3-request-presigner` | ^3 | Apache-2.0 | Presigned GET for downloads |
+| `playcanvas` | ^2 | MIT | 3D engine and Gaussian-splat rendering |
 
 ### Worker (Python, added in Phase 7)
 
@@ -40,4 +41,6 @@
 5. **Constant-time comparison for auth** — prevents timing attacks against `UPLOAD_CODE` and `ADMIN_TOKEN`.
 
 6. **Vendor-bundled camera-controls** — copied from `node_modules` to `public/vendor/` via postinstall, so the viewer works offline without CDN dependencies.
+
+7. **Camera-controls imported as an npm subpath** — the viewer imports `CameraControls` from `playcanvas/scripts/esm/camera-controls.mjs` instead of loading `/vendor/camera-controls.mjs` as a script asset. The published module imports the bare specifier `playcanvas`, which a plain browser `import()` cannot resolve, and resolving it to a second copy of the engine would break PlayCanvas' `instanceof Script` registration check. The npm import lets the bundler reuse the same engine instance. The `public/vendor/` copy is still produced for offline/reference use.
 
