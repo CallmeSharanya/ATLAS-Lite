@@ -203,3 +203,22 @@ export class PlaceStateError extends Error {
     this.name = "PlaceStateError";
   }
 }
+
+export function isStorageConfigurationError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const name = "name" in error ? String(error.name) : "";
+  const status =
+    "$metadata" in error &&
+    typeof error.$metadata === "object" &&
+    error.$metadata !== null &&
+    "httpStatusCode" in error.$metadata
+      ? error.$metadata.httpStatusCode
+      : undefined;
+  return (
+    name === "InvalidAccessKeyId" ||
+    name === "SignatureDoesNotMatch" ||
+    name === "AccessDenied" ||
+    status === 401 ||
+    status === 403
+  );
+}

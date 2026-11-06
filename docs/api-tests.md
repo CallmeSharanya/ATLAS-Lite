@@ -34,12 +34,13 @@ $body = @{
   accuracy_m = 15
   consent = $true
 } | ConvertTo-Json
+$body | Set-Content .\create-place.json
 
 curl.exe "$base/api/places" `
   -X POST `
   -H "x-upload-code: $uploadCode" `
   -H "content-type: application/json" `
-  --data-raw $body `
+  --data-binary "@create-place.json" `
   -o create-response.json
 
 $created = Get-Content .\create-response.json | ConvertFrom-Json
@@ -106,7 +107,7 @@ curl.exe "$base/api/places" `
   -X POST `
   -H "x-upload-code: $uploadCode" `
   -H "content-type: application/json" `
-  --data-raw $body
+  --data-binary "@create-place.json"
 ```
 
 It must return HTTP `409` and an `existing` object containing the first place's

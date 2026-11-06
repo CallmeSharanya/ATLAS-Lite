@@ -1,2 +1,234 @@
 @import "tailwindcss";
 
+/* ── Atlas Lite Design System ────────────────────────────── */
+/* Palette: "Terracotta & Indigo" — warm Indian heritage     */
+
+@theme {
+  /* Fonts */
+  --font-display: "Instrument Serif", serif;
+  --font-body: "Sora", sans-serif;
+
+  /* Backgrounds */
+  --color-bg-deep: #0C0A09;
+  --color-bg-surface: #1C1917;
+  --color-bg-card: #292524;
+  --color-bg-elevated: #44403C;
+
+  /* Accents */
+  --color-terracotta: #E07A5F;
+  --color-terracotta-light: #E8967E;
+  --color-gold: #D4A843;
+  --color-gold-light: #F2CC8F;
+  --color-saffron: #FF6B2C;
+  --color-indigo: #3D5A80;
+  --color-jade: #457B6B;
+
+  /* Text */
+  --color-text-primary: #FAFAF9;
+  --color-text-secondary: #A8A29E;
+  --color-text-muted: #78716C;
+}
+
+/* ── Base ────────────────────────────────────────────────── */
+html {
+  background: #0C0A09;
+  color: #FAFAF9;
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-body);
+  background: var(--color-bg-deep);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── Scrollbar ───────────────────────────────────────────── */
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--color-bg-elevated); border-radius: 2px; }
+
+.hide-scrollbar::-webkit-scrollbar { display: none; }
+.hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* ── Texture & Pattern overlays ──────────────────────────── */
+.heritage-pattern {
+  background-image:
+    radial-gradient(circle at 50% 50%, rgba(212, 168, 67, 0.04) 1px, transparent 1px),
+    radial-gradient(circle at 0% 100%, rgba(224, 122, 95, 0.02) 1.5px, transparent 1.5px);
+  background-size: 28px 28px, 44px 44px;
+}
+
+.jali-overlay {
+  background-image:
+    linear-gradient(30deg, rgba(212,168,67,0.025) 12%, transparent 12.5%, transparent 87%, rgba(212,168,67,0.025) 87.5%),
+    linear-gradient(150deg, rgba(212,168,67,0.025) 12%, transparent 12.5%, transparent 87%, rgba(212,168,67,0.025) 87.5%),
+    linear-gradient(30deg, rgba(212,168,67,0.025) 12%, transparent 12.5%, transparent 87%, rgba(212,168,67,0.025) 87.5%),
+    linear-gradient(150deg, rgba(212,168,67,0.025) 12%, transparent 12.5%, transparent 87%, rgba(212,168,67,0.025) 87.5%);
+  background-size: 40px 70px;
+  background-position: 0 0, 0 0, 20px 35px, 20px 35px;
+}
+
+/* ── Glass effect ────────────────────────────────────────── */
+.glass {
+  background: rgba(28, 25, 23, 0.82);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid rgba(168, 162, 158, 0.08);
+}
+
+.glass-light {
+  background: rgba(41, 37, 36, 0.55);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(168, 162, 158, 0.06);
+}
+
+/* ── Text gradient ───────────────────────────────────────── */
+.text-gradient-gold {
+  background: linear-gradient(135deg, #F2CC8F 0%, #D4A843 45%, #E07A5F 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+/* ── Glow effects ────────────────────────────────────────── */
+.glow-terracotta {
+  box-shadow: 0 0 24px rgba(224, 122, 95, 0.25), 0 0 64px rgba(224, 122, 95, 0.08);
+}
+.glow-gold {
+  box-shadow: 0 0 20px rgba(212, 168, 67, 0.3), 0 4px 40px rgba(212, 168, 67, 0.1);
+}
+
+/* ── Keyframe animations ─────────────────────────────────── */
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(28px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(100%); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes pulsePin {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.2); opacity: 0.7; }
+}
+@keyframes floatScan {
+  0%, 100% { transform: translateY(0px); }
+  50%      { transform: translateY(-4px); }
+}
+@keyframes shimmer {
+  from { background-position: -200% center; }
+  to   { background-position: 200% center; }
+}
+@keyframes rotateGlow {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+.anim-fade-up {
+  animation: fadeInUp 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+  opacity: 0;
+}
+.anim-fade {
+  animation: fadeIn 0.5s ease both;
+  opacity: 0;
+}
+.anim-slide-up {
+  animation: slideUp 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.anim-pulse-pin {
+  animation: pulsePin 2.5s ease-in-out infinite;
+}
+.anim-float {
+  animation: floatScan 3s ease-in-out infinite;
+}
+
+/* Stagger delays */
+.delay-0   { animation-delay: 0ms; }
+.delay-75  { animation-delay: 75ms; }
+.delay-150 { animation-delay: 150ms; }
+.delay-200 { animation-delay: 200ms; }
+.delay-300 { animation-delay: 300ms; }
+.delay-400 { animation-delay: 400ms; }
+.delay-500 { animation-delay: 500ms; }
+.delay-600 { animation-delay: 600ms; }
+.delay-700 { animation-delay: 700ms; }
+.delay-800 { animation-delay: 800ms; }
+.delay-900 { animation-delay: 900ms; }
+.delay-1000 { animation-delay: 1000ms; }
+
+/* ── Leaflet overrides ───────────────────────────────────── */
+.leaflet-container {
+  background: #1C1917 !important;
+  border-radius: 16px;
+  font-family: var(--font-body) !important;
+}
+.leaflet-control-attribution {
+  display: none !important;
+}
+.leaflet-popup-content-wrapper {
+  background: rgba(28, 25, 23, 0.92) !important;
+  backdrop-filter: blur(16px);
+  color: #FAFAF9 !important;
+  border-radius: 12px !important;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.5) !important;
+  border: 1px solid rgba(168, 162, 158, 0.1) !important;
+}
+.leaflet-popup-tip {
+  background: rgba(28, 25, 23, 0.92) !important;
+}
+.leaflet-popup-close-button {
+  color: #A8A29E !important;
+}
+
+/* ── Custom map pin ──────────────────────────────────────── */
+.atlas-pin {
+  position: relative;
+  width: 38px;
+  height: 46px;
+  cursor: pointer;
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+  filter: drop-shadow(0 3px 8px rgba(224, 122, 95, 0.35));
+}
+.atlas-pin:hover {
+  transform: scale(1.2) translateY(-6px);
+}
+.atlas-pin-head {
+  width: 38px;
+  height: 38px;
+  background: linear-gradient(145deg, #E07A5F 0%, #D4A843 100%);
+  border-radius: 50% 50% 50% 4px;
+  transform: rotate(-45deg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid rgba(255,255,255,0.2);
+}
+.atlas-pin-head > svg {
+  transform: rotate(45deg);
+  width: 16px;
+  height: 16px;
+  color: #0C0A09;
+}
+.atlas-pin-ring {
+  position: absolute;
+  bottom: -2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(224, 122, 95, 0.4);
+  animation: pulsePin 2.5s ease-in-out infinite;
+}
+
+/* Active pin */
+.atlas-pin.active .atlas-pin-head {
+  background: linear-gradient(145deg, #D4A843 0%, #F2CC8F 100%);
+  border-color: rgba(255,255,255,0.4);
+}

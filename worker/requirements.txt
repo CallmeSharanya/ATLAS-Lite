@@ -1,0 +1,4 @@
+boto3
+plyfile
+gTTS
+python-dotenv

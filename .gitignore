@@ -1,5 +1,7 @@
 # dependencies
 node_modules/
+worker/.venv/
+worker/__pycache__/
 
 # next.js
 .next/
@@ -18,4 +20,3 @@ npm-debug.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-

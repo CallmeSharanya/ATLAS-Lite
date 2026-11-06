@@ -9,6 +9,7 @@ import {
   publicPlace,
   requireUploadCode,
   savePlace,
+  isStorageConfigurationError,
 } from "@/lib/places";
 
 export const runtime = "nodejs";
@@ -21,6 +22,12 @@ function errorResponse(error: unknown) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
   console.error(error);
+  if (isStorageConfigurationError(error)) {
+    return NextResponse.json(
+      { error: "Storage is unavailable. Check AWS credentials, region, and bucket settings." },
+      { status: 503 }
+    );
+  }
   return NextResponse.json({ error: "Unable to process the places request" }, { status: 500 });
 }
 
