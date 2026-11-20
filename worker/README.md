@@ -14,9 +14,13 @@ npm install -g @playcanvas/splat-transform
 splat-transform --help
 ```
 
-The worker expects the CLI flags documented in `SPEC.md`. Confirm the installed
-version supports `-w`, `--decimate`, and `--filter-harmonics` before processing
-real uploads.
+Tested with splat-transform v3.12.0. That version only allows `--decimate` as
+the last action with a `.ply` output, so the worker decimates to a temporary
+PLY and converts it to SOG in a second call.
+
+`SPLAT_CPU=1` works without a GPU but is slow: with full colour detail (SH
+degree 3), r3 took about 6 minutes for a 20,000-splat test file. Real scans
+have hundreds of thousands of splats, so keep `SPLAT_CPU=0` (GPU) when you can.
 
 ## Windows PowerShell
 

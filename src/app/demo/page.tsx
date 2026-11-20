@@ -24,6 +24,8 @@ function DemoViewer() {
       <SplatViewer
         url={url}
         orientation_euler_deg={parseRotation(searchParams.get("rotation"))}
+        debug={searchParams.get("debug") === "1"}
+        metricsLabel="demo"
       />
     </main>
   );

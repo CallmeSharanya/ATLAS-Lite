@@ -10,6 +10,9 @@ import {
   putJson,
   deletePrefix,
 } from "./s3";
+import { isWithinRadius } from "./geo";
+
+export { haversineDistanceM, isWithinRadius } from "./geo";
 
 export type PlaceStatus =
   | "awaiting_upload"
@@ -40,33 +43,6 @@ export type PublicPlace = Pick<
 
 type CachedPlaces = { expiresAt: number; places: PlaceMeta[] };
 let cache: CachedPlaces | null = null;
-
-export function haversineDistanceM(
-  lat1: number,
-  lng1: number,
-  lat2: number,
-  lng2: number
-): number {
-  const radiusM = 6_371_000;
-  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
-  const dLat = toRadians(lat2 - lat1);
-  const dLng = toRadians(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRadians(lat1)) *
-      Math.cos(toRadians(lat2)) *
-      Math.sin(dLng / 2) ** 2;
-  return radiusM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-export function isWithinRadius(
-  place: Pick<PlaceMeta, "lat" | "lng">,
-  lat: number,
-  lng: number,
-  radiusM: number
-): boolean {
-  return haversineDistanceM(place.lat, place.lng, lat, lng) <= radiusM;
-}
 
 export function invalidatePlacesCache(): void {
   cache = null;
@@ -124,9 +100,15 @@ export function requireUploadCode(value: string | null): void {
   }
 }
 
+export function requireAdminToken(value: string | null): void {
+  if (!value || !constantTimeEqual(value, env.ADMIN_TOKEN)) {
+    throw new PlaceAuthError("Invalid or missing admin token");
+  }
+}
+
 export class PlaceAuthError extends Error {
-  constructor() {
-    super("Invalid or missing upload code");
+  constructor(message = "Invalid or missing upload code") {
+    super(message);
     this.name = "PlaceAuthError";
   }
 }

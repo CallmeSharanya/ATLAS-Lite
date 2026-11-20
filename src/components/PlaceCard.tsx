@@ -4,6 +4,7 @@
  */
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 export interface Place {
@@ -44,7 +45,7 @@ interface PlaceCardProps {
   style?: React.CSSProperties;
 }
 
-export default function PlaceCard({
+export default function HeritagePlaceCard({
   place,
   variant = "horizontal",
   className = "",
@@ -185,5 +186,49 @@ export default function PlaceCard({
         )}
       </div>
     </button>
+  );
+}
+
+/** Shape returned by GET /api/places and GET /api/places/nearby. */
+export type PlaceSummary = {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  status: string;
+  distance_m?: number;
+};
+
+const STATUS_COPY: Record<string, string> = {
+  ready: "Ready to explore",
+  uploaded: "Being prepared",
+  processing: "Being prepared",
+  failed: "Could not be prepared",
+};
+
+/**
+ * Simple card for places from the API (no image or category data).
+ * Ready places link to the 3D viewer at /p/[id].
+ */
+export function PlaceCard({ place }: { place: PlaceSummary }) {
+  const ready = place.status === "ready";
+  return (
+    <Link
+      href={`/p/${place.id}`}
+      className="block rounded-3xl border border-[#dce4dc] bg-white p-6 shadow-[0_8px_24px_rgba(35,65,48,0.06)] transition hover:border-[#1f5c4d]"
+    >
+      <p className={`text-xs font-bold uppercase tracking-[0.16em] ${ready ? "text-[#1f5c4d]" : "text-[#c47a3a]"}`}>
+        {STATUS_COPY[place.status] ?? place.status}
+      </p>
+      <h3 className="mt-2 text-xl font-bold tracking-tight text-[#18382d]">{place.name}</h3>
+      {place.distance_m !== undefined && (
+        <p className="mt-1 text-sm text-[#6d7f73]">
+          {place.distance_m < 1000
+            ? `${Math.round(place.distance_m)} m away`
+            : `${(place.distance_m / 1000).toFixed(1)} km away`}
+        </p>
+      )}
+      <p className="mt-5 text-sm font-bold text-[#1f5c4d]">{ready ? "Open 3D →" : "See status →"}</p>
+    </Link>
   );
 }

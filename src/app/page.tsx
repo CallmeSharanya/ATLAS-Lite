@@ -1,16 +1,48 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AtlasShell, PrimaryButton, StatusNotice } from "@/components/AtlasShell";
 import { PlaceCard, type PlaceSummary } from "@/components/PlaceCard";
 
-type SearchState = "idle" | "locating" | "nearby" | "browse" | "empty" | "error";
+type SearchState = "idle" | "locating" | "nearby" | "preparing" | "browse" | "empty" | "error";
+type Coords = { lat: number; lng: number };
 
 export default function Home() {
   const [state, setState] = useState<SearchState>("idle");
   const [places, setPlaces] = useState<PlaceSummary[]>([]);
   const [message, setMessage] = useState("");
+  const [coords, setCoords] = useState<Coords | null>(null);
+
+  // Ready places first; otherwise a nearby place that is still being prepared.
+  const searchNearby = useCallback(async ({ lat, lng }: Coords) => {
+    const response = await fetch(`/api/places/nearby?lat=${lat}&lng=${lng}`, { cache: "no-store" });
+    const data: PlaceSummary[] = await response.json().catch(() => []);
+    if (!response.ok) {
+      throw new Error((data as unknown as { error?: string }).error || "Could not search nearby places.");
+    }
+    const ready = data.filter((place) => place.status === "ready");
+    const preparing = data.filter((place) => place.status === "uploaded" || place.status === "processing");
+    if (ready.length) {
+      setPlaces(ready);
+      setState("nearby");
+    } else if (preparing.length) {
+      setPlaces(preparing);
+      setState("preparing");
+    } else {
+      setPlaces([]);
+      setState("empty");
+    }
+  }, []);
+
+  // While a nearby scan is being prepared, check again every 10 seconds.
+  useEffect(() => {
+    if (state !== "preparing" || !coords) return;
+    const timer = window.setInterval(() => {
+      searchNearby(coords).catch(() => undefined);
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [state, coords, searchNearby]);
 
   async function findNearby() {
     setState("locating");
@@ -22,12 +54,11 @@ export default function Home() {
     }
     navigator.geolocation.getCurrentPosition(
       async ({ coords }) => {
+        // The visitor's location is only used for this search and never saved.
+        const here = { lat: coords.latitude, lng: coords.longitude };
+        setCoords(here);
         try {
-          const response = await fetch(`/api/places/nearby?lat=${coords.latitude}&lng=${coords.longitude}`);
-          const data = await response.json();
-          if (!response.ok) throw new Error(data.error || "Could not search nearby places.");
-          setPlaces(data);
-          setState(data.length ? "nearby" : "empty");
+          await searchNearby(here);
         } catch (error) {
           setMessage(error instanceof Error ? error.message : "Could not search nearby places.");
           setState("error");
@@ -56,7 +87,7 @@ export default function Home() {
     }
   }
 
-  const showResults = ["nearby", "browse", "empty"].includes(state);
+  const showResults = ["nearby", "preparing", "browse", "empty"].includes(state);
   return (
     <AtlasShell>
       <main className="mx-auto max-w-6xl px-5 pb-16 sm:px-8">
@@ -96,8 +127,17 @@ export default function Home() {
           <section className="border-t border-[#dce4dc] pt-10">
             <div className="mb-6">
               <p className="text-sm font-bold uppercase tracking-[0.16em] text-[#7b8b81]">{state === "nearby" ? "Near you" : "Community places"}</p>
-              <h2 className="mt-2 text-3xl font-bold tracking-tight">{state === "empty" ? "No scans here yet" : "Places to explore"}</h2>
+              <h2 className="mt-2 text-3xl font-bold tracking-tight">
+                {state === "empty" ? "No scans here yet" : state === "preparing" ? "Almost ready" : "Places to explore"}
+              </h2>
             </div>
+            {state === "preparing" && (
+              <div className="mb-6">
+                <StatusNotice tone="info">
+                  This place was scanned and is being prepared. This page checks again every 10 seconds.
+                </StatusNotice>
+              </div>
+            )}
             {state === "empty" ? (
               <div className="rounded-3xl border border-dashed border-[#b9cbbd] bg-white p-7">
                 <p className="text-[#5f7167]">Nobody has scanned this place yet. Be the first to preserve it.</p>
@@ -105,7 +145,7 @@ export default function Home() {
               </div>
             ) : (
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {places.slice(0, 3).map((place) => <PlaceCard key={place.id} place={place} />)}
+                {(state === "browse" ? places : places.slice(0, 3)).map((place) => <PlaceCard key={place.id} place={place} />)}
               </div>
             )}
           </section>

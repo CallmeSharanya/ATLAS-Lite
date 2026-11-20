@@ -1,9 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import { useParams, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AtlasShell, StatusNotice } from "@/components/AtlasShell";
+import { NarrationSheet } from "@/components/NarrationSheet";
+import { SaveOfflineButton } from "@/components/SaveOfflineButton";
+import type { PlacePackage } from "@/lib/content";
+import { packageStorageKey } from "@/lib/offline";
+
+// PlayCanvas only runs in the browser.
+const SplatViewer = dynamic(() => import("@/components/SplatViewer"), { ssr: false });
 
 type Place = {
   id: string;
@@ -17,10 +25,39 @@ const stages = [
   { key: "ready", label: "Ready", copy: "Your place is ready to explore." },
 ] as const;
 
-export default function PlaceStatusPage() {
+function PlacePage() {
   const { id } = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
   const [place, setPlace] = useState<Place | null>(null);
+  const [pkg, setPkg] = useState<PlacePackage | null>(null);
+  const [offlineCopy, setOfflineCopy] = useState(false);
   const [error, setError] = useState("");
+  const [activeHotspot, setActiveHotspot] = useState<string | null>(null);
+  const reloadedOnce = useRef(false);
+
+  const loadPackage = useCallback(async () => {
+    try {
+      const response = await fetch(`/api/places/${id}/package`, { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not load the 3D scene.");
+      setPkg(data);
+      setOfflineCopy(false);
+      try {
+        localStorage.setItem(packageStorageKey(id), JSON.stringify(data));
+      } catch {
+        // Storage may be full or disabled; offline mode then needs the network.
+      }
+    } catch (reason) {
+      // Offline: use the copy stored when the package was last fetched.
+      const stored = typeof window !== "undefined" ? localStorage.getItem(packageStorageKey(id)) : null;
+      if (stored) {
+        setPkg(JSON.parse(stored));
+        setOfflineCopy(true);
+        return;
+      }
+      setError(reason instanceof Error ? reason.message : "Could not load the 3D scene.");
+    }
+  }, [id]);
 
   const loadPlace = useCallback(async () => {
     try {
@@ -30,25 +67,90 @@ export default function PlaceStatusPage() {
       setPlace(data);
       setError("");
     } catch (reason) {
+      // Offline with a saved package: show it as ready.
+      const stored = typeof window !== "undefined" ? localStorage.getItem(packageStorageKey(id)) : null;
+      if (stored) {
+        const saved = JSON.parse(stored) as PlacePackage;
+        setPlace({ id, name: saved.meta.name, status: "ready" });
+        return;
+      }
       setError(reason instanceof Error ? reason.message : "Could not load this place.");
     }
   }, [id]);
 
+  const ready = place?.status === "ready";
+  const finished = ready || place?.status === "failed";
+
+  // Poll the status every 5 s until the place is ready or failed.
   useEffect(() => {
     void loadPlace();
+  }, [loadPlace]);
+  useEffect(() => {
+    if (finished) return;
     const timer = window.setInterval(() => void loadPlace(), 5000);
     return () => window.clearInterval(timer);
-  }, [loadPlace]);
+  }, [loadPlace, finished]);
+  useEffect(() => {
+    if (ready && !pkg) void loadPackage();
+  }, [ready, pkg, loadPackage]);
 
-  const currentIndex = place?.status === "awaiting_upload"
-    ? -1
-    : stages.findIndex((stage) => stage.key === place?.status);
+  // Signed links last an hour; if the first rung fails, fetch fresh links once.
+  const handleLoadError = useCallback(() => {
+    if (reloadedOnce.current || offlineCopy) return;
+    reloadedOnce.current = true;
+    void loadPackage();
+  }, [loadPackage, offlineCopy]);
+
+  if (ready && pkg) {
+    const hotspot = pkg.hotspots.find((item) => item.id === activeHotspot);
+    const budget = Number(searchParams.get("budget"));
+    return (
+      <main className="fixed inset-0 bg-slate-900">
+        <SplatViewer
+          rungs={pkg.manifest.rungs.map((rung) => ({ ...rung, url: rung.url ?? "" }))}
+          mode={searchParams.get("mode") ?? "adaptive"}
+          budgetSec={Number.isFinite(budget) && budget > 0 ? budget : 8}
+          debug={searchParams.get("debug") === "1"}
+          orientation_euler_deg={pkg.meta.orientation_euler_deg}
+          hotspots={pkg.hotspots}
+          activeHotspotId={activeHotspot}
+          onHotspotClick={setActiveHotspot}
+          onLoadError={handleLoadError}
+          metricsLabel={id}
+        />
+        <div className="absolute right-3 top-3 z-10 flex flex-col items-end gap-2">
+          <Link
+            href="/"
+            className="rounded-full bg-black/60 px-4 py-2 text-sm font-bold text-white shadow-lg"
+          >
+            ← {pkg.meta.name}
+          </Link>
+          <SaveOfflineButton placeId={id} pkg={pkg} />
+          {offlineCopy && (
+            <span className="rounded-full bg-black/60 px-3 py-1 text-xs text-white">Offline copy</span>
+          )}
+        </div>
+        {hotspot && (
+          <NarrationSheet
+            key={hotspot.id}
+            title={hotspot.label}
+            narrations={pkg.narrations.filter((item) => item.hotspot_id === hotspot.id)}
+            sources={pkg.sources}
+            onClose={() => setActiveHotspot(null)}
+          />
+        )}
+      </main>
+    );
+  }
+
+  const currentIndex =
+    place?.status === "awaiting_upload" ? -1 : stages.findIndex((stage) => stage.key === place?.status);
 
   return (
     <AtlasShell eyebrow="Your place">
       <main className="mx-auto max-w-2xl px-5 py-10 sm:px-8">
         <Link href="/" className="text-sm font-bold text-[#1f5c4d]">← Back home</Link>
-        {error && <div className="mt-8"><StatusNotice>{error}</StatusNotice><button onClick={() => void loadPlace()} className="mt-4 text-sm font-bold text-[#1f5c4d] underline">Try again</button></div>}
+        {error && <div className="mt-8"><StatusNotice>{error}</StatusNotice><button onClick={() => { setError(""); void (ready ? loadPackage() : loadPlace()); }} className="mt-4 text-sm font-bold text-[#1f5c4d] underline">Try again</button></div>}
         {!error && !place && <div className="mt-12 animate-pulse rounded-3xl bg-[#e6f0eb] p-8 text-[#5f7167]">Loading your scan…</div>}
         {place && (
           <>
@@ -72,14 +174,22 @@ export default function PlaceStatusPage() {
                     );
                   })}
                 </div>
-                {place.status === "ready" ? (
-                  <div className="mt-8 rounded-2xl bg-[#e6f0eb] p-5"><p className="font-bold text-[#1f5c4d]">Ready to explore</p><p className="mt-1 text-sm text-[#5f7167]">The adaptive 3D viewer will appear here in the next viewer phase.</p></div>
-                ) : <p className="mt-8 border-t border-[#edf1ed] pt-5 text-sm text-[#6d7f73]">This page checks for updates every 5 seconds.</p>}
+                {ready ? (
+                  <div className="mt-8 rounded-2xl bg-[#e6f0eb] p-5"><p className="font-bold text-[#1f5c4d]">Opening the 3D scene…</p></div>
+                ) : !finished && <p className="mt-8 border-t border-[#edf1ed] pt-5 text-sm text-[#6d7f73]">This page checks for updates every 5 seconds.</p>}
               </section>
             )}
           </>
         )}
       </main>
     </AtlasShell>
+  );
+}
+
+export default function PlaceStatusPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-[#5f7167]">Loading…</div>}>
+      <PlacePage />
+    </Suspense>
   );
 }

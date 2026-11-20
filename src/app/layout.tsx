@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Instrument_Serif, Sora } from "next/font/google";
 import "./globals.css";
+import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 
 /* ── Fonts ───────────────────────────────────────────────── */
 
@@ -45,6 +46,7 @@ export default function RootLayout({
       className={`${instrumentSerif.variable} ${sora.variable}`}
     >
       <body className="min-h-dvh bg-bg-deep text-text-primary antialiased">
+        <ServiceWorkerRegister />
         {children}
       </body>
     </html>

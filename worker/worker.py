@@ -9,6 +9,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -32,6 +33,23 @@ RUNG_SETTINGS = (
     ("r2", 0.50, 2, 4),
     ("r3", 1.00, 3, 6),
 )
+
+
+def splat_transform_command() -> str:
+    """Full path of the splat-transform CLI.
+
+    On Windows npm installs it as splat-transform.cmd, which subprocess cannot
+    find by its bare name, so resolve it through PATH (and PATHEXT) first.
+    """
+    found = shutil.which("splat-transform")
+    if not found:
+        raise RuntimeError(
+            "splat-transform was not found on PATH. Install it with: "
+            "npm install -g @playcanvas/splat-transform"
+        )
+    return found
+
+
 NARRATION_RE = re.compile(r"^places/([^/]+)/content/narration/([^/.]+)\.([^/.]+)\.json$")
 
 
@@ -208,19 +226,38 @@ class Worker:
     ) -> list[dict[str, Any]]:
         records: list[dict[str, Any]] = []
         previous_size = 0
+        base = [splat_transform_command()]
+        if self.config.splat_cpu:
+            base.extend(["-g", "cpu"])
+        base.append("-w")
         for rung_id, keep, requested_sh, min_memory in RUNG_SETTINGS:
             output = work_dir / f"{rung_id}.sog"
-            command = ["splat-transform"]
-            if self.config.splat_cpu:
-                command.append("-g")
-                command.append("cpu")
-            command.extend(["-w", str(ply_path)])
-            if rung_id != "r3":
-                command.extend(["--decimate", str(max(1, int(total_splats * keep)))])
-            command.extend(["--filter-harmonics", str(min(requested_sh, source_sh_degree)), str(output)])
+            sh_degree = str(min(requested_sh, source_sh_degree))
             started = time.monotonic()
             logger.info("step=transform rung=%s", rung_id)
-            subprocess.run(command, check=True)
+            if rung_id == "r3":
+                subprocess.run(
+                    [*base, str(ply_path), "--filter-harmonics", sh_degree, str(output)],
+                    check=True,
+                )
+            else:
+                # splat-transform (v3.12) only allows --decimate as the final action
+                # with a .ply output, so decimate to a temporary PLY, then convert it.
+                decimated = work_dir / f"{rung_id}.decimated.ply"
+                subprocess.run(
+                    [
+                        *base,
+                        str(ply_path),
+                        "--filter-harmonics",
+                        sh_degree,
+                        "--decimate",
+                        str(max(1, int(total_splats * keep))),
+                        str(decimated),
+                    ],
+                    check=True,
+                )
+                subprocess.run([*base, str(decimated), str(output)], check=True)
+                decimated.unlink(missing_ok=True)
             elapsed = time.monotonic() - started
             size = output.stat().st_size
             if size <= previous_size:
@@ -350,7 +387,7 @@ def sha256_file(path: Path) -> str:
 
 def get_transform_version() -> str:
     result = subprocess.run(
-        ["splat-transform", "--version"],
+        [splat_transform_command(), "--version"],
         check=True,
         capture_output=True,
         text=True,

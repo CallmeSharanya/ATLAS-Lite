@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { haversineDistanceM, isWithinRadius } from "./places";
+import { haversineDistanceM, isWithinRadius } from "./geo.ts";
 
 test("haversineDistanceM returns zero for the same point", () => {
   assert.equal(haversineDistanceM(12.9716, 77.5946, 12.9716, 77.5946), 0);
