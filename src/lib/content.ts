@@ -25,6 +25,8 @@ export type Manifest = {
   tooling?: Record<string, unknown>;
   rungs: Rung[];
   built_at?: string;
+  /** Start view from the worker: dense core of the scan, in splat coordinates. */
+  view?: { target: [number, number, number]; radius: number };
 };
 
 export type NarrationWithAudio = Narration & { audio_url?: string };

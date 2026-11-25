@@ -4,7 +4,29 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { AtlasShell, PrimaryButton, StatusNotice } from "@/components/AtlasShell";
 
-type Location = { lat: number; lng: number; accuracy: number };
+/** accuracy is in metres; null when the location was typed in by hand. */
+type Location = { lat: number; lng: number; accuracy: number | null };
+
+/** Parse "12.9716, 77.5946" (as copied from Google Maps). */
+function parseCoordinates(text: string): { lat: number; lng: number } | null {
+  const match = /^\s*(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(text);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { lat, lng };
+}
+
+/** Plain-language reason for a failed location request. */
+function locationErrorMessage(error: GeolocationPositionError): string {
+  if (error.code === error.PERMISSION_DENIED) {
+    return "This browser is blocking location for this site. Click the icon at the left of the address bar, set Location to Allow, then try again. Or enter the location yourself below.";
+  }
+  if (error.code === error.POSITION_UNAVAILABLE) {
+    return "This device could not find its location. On Windows, turn on Settings → Privacy & security → Location (and let desktop apps use it). Or enter the location yourself below.";
+  }
+  return "Finding your location took too long. Try again, or enter the location yourself below.";
+}
 type UploadInfo = { url: string; fields: Record<string, string> };
 
 const steps = ["Promise", "Instructions", "Location", "Upload"];
@@ -20,8 +42,10 @@ export default function ScanPage() {
   const [progress, setProgress] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [manualText, setManualText] = useState("");
+  const [checking, setChecking] = useState(false);
 
-  const accuracyWarning = location && location.accuracy > 100;
+  const accuracyWarning = location?.accuracy != null && location.accuracy > 100;
   const canContinue = useMemo(() => {
     if (step === 0) return consent;
     if (step === 2) return Boolean(location);
@@ -32,8 +56,13 @@ export default function ScanPage() {
   function getLocation() {
     setBusy(true);
     setError("");
+    if (!window.isSecureContext) {
+      setError("Browsers only share location on https:// sites or localhost. Open this page that way, or enter the location yourself below.");
+      setBusy(false);
+      return;
+    }
     if (!navigator.geolocation) {
-      setError("Location is not available on this device. Enable location services or try again.");
+      setError("Location is not available in this browser. Enter the location yourself below.");
       setBusy(false);
       return;
     }
@@ -42,12 +71,22 @@ export default function ScanPage() {
         setLocation({ lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy });
         setBusy(false);
       },
-      () => {
-        setError("Location permission was denied. We need a location to place your scan accurately.");
+      (reason) => {
+        setError(locationErrorMessage(reason));
         setBusy(false);
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
     );
+  }
+
+  function useManualLocation() {
+    const parsed = parseCoordinates(manualText);
+    if (!parsed) {
+      setError('Enter latitude and longitude like "12.9716, 77.5946".');
+      return;
+    }
+    setError("");
+    setLocation({ ...parsed, accuracy: null });
   }
 
   async function beginUpload() {
@@ -55,6 +94,12 @@ export default function ScanPage() {
     setBusy(true);
     setError("");
     try {
+      // Fingerprint the file first; S3 rejects the upload if the bytes it
+      // receives do not match (checks the file is not corrupted in transit).
+      setChecking(true);
+      const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      setChecking(false);
       const createResponse = await fetch("/api/places", {
         method: "POST",
         headers: { "content-type": "application/json", "x-upload-code": uploadCode },
@@ -62,8 +107,9 @@ export default function ScanPage() {
           name: name.trim(),
           lat: location.lat,
           lng: location.lng,
-          accuracy_m: location.accuracy,
+          ...(location.accuracy != null ? { accuracy_m: location.accuracy } : {}),
           consent: true,
+          sha256,
         }),
       });
       const created = await createResponse.json();
@@ -75,6 +121,7 @@ export default function ScanPage() {
       setUpload(created.upload);
       await uploadFile(created.id, created.upload);
     } catch (reason) {
+      setChecking(false);
       setError(reason instanceof Error ? reason.message : "The upload could not start.");
       setBusy(false);
     }
@@ -150,7 +197,40 @@ export default function ScanPage() {
               <h2 className="text-2xl font-bold">Where is this place?</h2>
               <p className="mt-3 leading-7 text-[#5f7167]">We use your location only to help visitors find this scan. It is not saved as visitor data.</p>
               <button onClick={getLocation} disabled={busy} className="mt-7 min-h-14 w-full rounded-2xl border-2 border-[#1f5c4d] px-5 py-4 font-bold text-[#1f5c4d] disabled:opacity-50">{busy ? "Finding your location…" : location ? "Update location" : "Use my current location"}</button>
-              {location && <StatusNotice tone={accuracyWarning ? "info" : "success"}>{accuracyWarning ? `Location found, but accuracy is about ${Math.round(location.accuracy)} m. Consider moving closer to the site.` : `Location ready (about ${Math.round(location.accuracy)} m accuracy).`}</StatusNotice>}
+              {location && (
+                <div className="mt-4">
+                  <StatusNotice tone={accuracyWarning ? "info" : "success"}>
+                    {location.accuracy == null
+                      ? `Location entered by hand: ${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}.`
+                      : accuracyWarning
+                        ? `Location found, but accuracy is about ${Math.round(location.accuracy)} m. Consider moving closer to the site.`
+                        : `Location ready (about ${Math.round(location.accuracy)} m accuracy).`}
+                  </StatusNotice>
+                </div>
+              )}
+              <details className="mt-5 rounded-2xl bg-[#f2f7f3] p-4 text-sm">
+                <summary className="cursor-pointer font-bold text-[#1f5c4d]">Enter the location yourself</summary>
+                <p className="mt-2 leading-6 text-[#5f7167]">
+                  In Google Maps, right-click (or long-press) the exact spot and tap the numbers at the top to copy them.
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <input
+                    value={manualText}
+                    onChange={(event) => setManualText(event.target.value)}
+                    placeholder="12.9716, 77.5946"
+                    inputMode="decimal"
+                    aria-label="Latitude and longitude"
+                    className="min-h-12 w-full rounded-xl border border-[#cbd8ce] px-4 outline-none focus:border-[#1f5c4d]"
+                  />
+                  <button
+                    onClick={useManualLocation}
+                    disabled={!manualText.trim()}
+                    className="min-h-12 rounded-xl bg-[#1f5c4d] px-4 font-bold text-white disabled:opacity-50"
+                  >
+                    Use
+                  </button>
+                </div>
+              </details>
             </>
           )}
           {step === 3 && (
@@ -166,7 +246,7 @@ export default function ScanPage() {
           {error && <div className="mt-6"><StatusNotice>{error}</StatusNotice></div>}
           <div className="mt-8 flex gap-3">
             {step > 0 && <button onClick={() => setStep(step - 1)} disabled={busy} className="min-h-14 rounded-2xl border border-[#cbd8ce] px-5 font-bold text-[#375247]">Back</button>}
-            <div className="flex-1">{step < 3 ? <PrimaryButton disabled={!canContinue} onClick={() => { setError(""); setStep(step + 1); }}>{canContinue ? "Continue" : "Please complete this step"}</PrimaryButton> : <PrimaryButton onClick={beginUpload} disabled={!canContinue || busy}>{busy ? "Uploading scan…" : "Upload scan"}</PrimaryButton>}</div>
+            <div className="flex-1">{step < 3 ? <PrimaryButton disabled={!canContinue} onClick={() => { setError(""); setStep(step + 1); }}>{canContinue ? "Continue" : "Please complete this step"}</PrimaryButton> : <PrimaryButton onClick={beginUpload} disabled={!canContinue || busy}>{checking ? "Checking file…" : busy ? "Uploading scan…" : "Upload scan"}</PrimaryButton>}</div>
           </div>
         </section>
       </main>

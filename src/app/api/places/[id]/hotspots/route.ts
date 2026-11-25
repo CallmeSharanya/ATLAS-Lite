@@ -5,6 +5,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { appendAudit, fingerprint } from "@/lib/audit";
 import { checkPlaceId, errorResponse } from "@/lib/api";
 import { contentKey } from "@/lib/content";
 import { parseHotspots } from "@/lib/narration";
@@ -30,6 +31,12 @@ export async function PUT(
     }
     if (!(await getPlace(id))) throw new PlaceNotFoundError();
     await putJson(contentKey(id, "hotspots"), hotspots);
+    await appendAudit({
+      actor: "admin",
+      action: "hotspots.saved",
+      place_id: id,
+      details: { count: hotspots.length, fingerprint: fingerprint(hotspots) },
+    });
     return NextResponse.json(hotspots);
   } catch (error) {
     return errorResponse(error, "Unable to save the hotspots");

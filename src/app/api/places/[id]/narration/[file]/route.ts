@@ -7,6 +7,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { appendAudit, fingerprint } from "@/lib/audit";
 import { checkPlaceId, errorResponse } from "@/lib/api";
 import { audioKey, contentKey, narrationKey } from "@/lib/content";
 import {
@@ -56,6 +57,19 @@ export async function PUT(
     const saved = { ...narration, updated_at: new Date().toISOString() };
     await putJson(narrationKey(id, hotspotId, language), saved);
     if (saved.status === "approved") await deleteObject(audioKey(id, hotspotId, language));
+    await appendAudit({
+      actor: "admin",
+      action: saved.status === "approved" ? "narration.approved" : "narration.draft_saved",
+      place_id: id,
+      details: {
+        hotspot: hotspotId,
+        language,
+        reviewer: saved.reviewer,
+        claims: saved.claims.length,
+        labels: saved.claims.map((claim) => claim.label),
+        fingerprint: fingerprint(saved.claims),
+      },
+    });
     return NextResponse.json({ narration: saved, errors });
   } catch (error) {
     return errorResponse(error, "Unable to save the narration");

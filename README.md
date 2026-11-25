@@ -71,7 +71,8 @@ makes MP3 audio for approved narration.
 | `/` | Find a scanned place near you, or browse all places |
 | `/scan` | Upload a Scaniverse PLY (needs the upload code) |
 | `/p/<id>` | Status while processing, then the 3D viewer with hotspots, narration and "Save for offline" |
-| `/admin` | Log in with `ADMIN_TOKEN`, list and delete places |
+| `/admin` | Log in with `ADMIN_TOKEN`, list, delete and restore places |
+| `/admin/storage` | Storage dashboard: per-level tiering, cost, protection settings, audit chain |
 | `/admin/<id>` | Orientation, hotspots (author mode), sources and narration editor |
 | `/metrics` | Last 20 viewer loads on this device, with CSV download |
 | `/demo` | Viewer test with one `.sog` file (`?url=…`) |
@@ -106,7 +107,27 @@ INTACH, Google Scholar and Shodhganga (theses). Use Wikipedia only to find
 the original references. Record talks with priests, caretakers and locals as
 `interview` sources for oral-tradition claims.
 
-## 7. Typical run
+## 7. Storage management
+
+Atlas Lite treats each place as a multi-level information asset and manages
+it at that level. The dashboard at `/admin/storage` shows all of it live.
+
+| Feature | What it does | Where |
+| --- | --- | --- |
+| **Per-level tiering** | Each quality level is placed in its own S3 storage class by how often viewers actually download it: the first level (everyone loads it) stays in Standard, levels nobody used in the window move to Standard-IA, and the original scan is archived in Glacier Instant Retrieval after processing. Files under 128 KiB stay in Standard, since colder classes bill them as 128 KiB | Worker (`storage_ops.py`), `POST /api/places/<id>/access` |
+| **End-to-end integrity** | The browser computes the scan's SHA-256; S3 rejects the upload if the bytes differ (`BadDigest`); the server and then the worker check it again | `/scan`, `places.ts`, worker |
+| **Hash-chained audit log** | Every upload, edit, approval, deletion, restore and tier change adds a record holding the hash of the record before it, so editing or removing any record breaks the chain. Records are created with conditional writes (no forks between web app and worker) and locked write-once with S3 Object Lock | `audit/`, `auditCore.ts`, `storage_ops.py` |
+| **Backup and restore** | With versioning, Delete keeps earlier versions; Restore brings a place back; Delete permanently removes every version | `/admin` → Recently deleted |
+| **Replication** | Places are copied live to a replica bucket (S3 Same-Region Replication; cross-region works the same way); the dashboard shows each object's replication status | AWS console |
+
+These features need bucket versioning, Object Lock, a replication rule,
+lifecycle rules and matching IAM permissions, set up in the AWS console; the
+dashboard shows which are active. The worker's tiering settings are in
+`worker/.env` (`TIER_WINDOW_DAYS`, `TIER_MIN_HITS`, `TIER_RAW_AFTER_DAYS`).
+
+Run the worker's unit tests with `cd worker && python -m unittest test_storage_ops`.
+
+## 8. Typical run
 
 1. Scan a place with Scaniverse, export PLY, upload it at `/scan`.
 2. Run the worker. The place goes Uploaded → Processing → Ready.
@@ -114,7 +135,7 @@ the original references. Record talks with priests, caretakers and locals as
    find and add sources (section 6), and approve it. Run the worker again to make the audio.
 4. Open `/p/<id>`, tap a hotspot, then "Save for offline".
 
-## 8. Acceptance tests (SPEC section 11)
+## 9. Acceptance tests (SPEC section 11)
 
 For **T5** (adaptive delivery): in Chrome DevTools on the phone (USB
 debugging), throttle to "Fast 4G" and then "Slow 3G". Load `/p/<id>` and

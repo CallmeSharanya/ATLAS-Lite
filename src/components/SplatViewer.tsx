@@ -17,6 +17,9 @@ export type ViewerRung = {
 /** "adaptive" (default), "r3only" (largest rung only) or "rN" (one rung, for tests). */
 export type ViewerMode = string;
 
+/** Point to look at and how far around it to show (from the worker's manifest). */
+export type StartView = { target: [number, number, number]; radius: number };
+
 export type ViewerMetrics = {
   label: string;
   mode: ViewerMode;
@@ -24,6 +27,8 @@ export type ViewerMetrics = {
   firstFrameMs: number;
   fullQualityMs: number;
   bandwidthMbps: number;
+  /** Rung shown first, and the rung finally shown (same when there was no upgrade). */
+  firstRung: string;
   finalRung: string;
   deviceGB: number;
   at: string;
@@ -50,8 +55,12 @@ export type SplatViewerProps = {
   onPivotReady?: (getPivot: () => [number, number, number]) => void;
   /** Called when the first rung cannot be loaded (for example an expired link). */
   onLoadError?: (message: string) => void;
+  /** Called once per load with the metrics (the place page reports downloaded rungs). */
+  onMetrics?: (metrics: ViewerMetrics) => void;
   /** Saved with the metrics, for example the place id. */
   metricsLabel?: string;
+  /** Where to look first, in the splat's own coordinates (from the manifest). */
+  startView?: StartView;
   className?: string;
 };
 
@@ -125,7 +134,9 @@ export default function SplatViewer({
   author = false,
   onPivotReady,
   onLoadError,
+  onMetrics,
   metricsLabel = "",
+  startView,
   className,
 }: SplatViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -134,7 +145,9 @@ export default function SplatViewer({
   const hotspotsRef = useRef<Hotspot[]>(hotspots);
   const splatEntityRef = useRef<import("playcanvas").Entity | null>(null);
   const orientationRef = useRef(orientation_euler_deg);
-  const callbacksRef = useRef({ onPivotReady, onLoadError });
+  const startViewRef = useRef(startView);
+  startViewRef.current = startView;
+  const callbacksRef = useRef({ onPivotReady, onLoadError, onMetrics });
 
   const [status, setStatus] = useState("Loading 3D scene…");
   const [error, setError] = useState<string | null>(null);
@@ -143,7 +156,7 @@ export default function SplatViewer({
   const [currentRung, setCurrentRung] = useState<string | null>(null);
 
   hotspotsRef.current = hotspots;
-  callbacksRef.current = { onPivotReady, onLoadError };
+  callbacksRef.current = { onPivotReady, onLoadError, onMetrics };
 
   // The rung list as a stable key, so a new package (fresh links) reloads.
   const ladder: ViewerRung[] = rungs?.length ? rungs : url ? [{ id: "r0", url }] : [];
@@ -299,12 +312,18 @@ export default function SplatViewer({
         splatEntityRef.current = firstEntity;
         setCurrentRung(firstRung.id);
 
-        // Frame the splat using its bounding box so scans of any size are visible.
+        // Frame the splat. Prefer the worker's start view (the dense core of the
+        // scan); real scans include far background, so the bounding box is a
+        // poor fit. Fall back to the bounding box for packages without one.
         const resource = first.asset.resource as { aabb?: import("playcanvas").BoundingBox } | undefined;
         const aabb = resource?.aabb;
         let radius = 3;
         const center = new pc.Vec3(0, 0, 0);
-        if (aabb) {
+        const startAt = startViewRef.current;
+        if (startAt && startAt.radius > 0) {
+          radius = startAt.radius;
+          center.set(startAt.target[0], startAt.target[1], startAt.target[2]);
+        } else if (aabb) {
           const r = aabb.halfExtents.length();
           if (Number.isFinite(r) && r > 0) radius = r;
           center.copy(aabb.center);
@@ -369,11 +388,13 @@ export default function SplatViewer({
           firstFrameMs: Math.round(firstFrameMs),
           fullQualityMs: Math.round(fullQualityMs),
           bandwidthMbps: Number(((bytesPerSec * 8) / 1_000_000).toFixed(2)),
+          firstRung: firstRung.id,
           finalRung,
           deviceGB,
           at: new Date().toISOString(),
         };
         saveMetrics(result);
+        callbacksRef.current.onMetrics?.(result);
         setMetrics(result);
         setStatus("");
       } catch (startError) {

@@ -12,6 +12,7 @@ const COLUMNS: (keyof ViewerMetrics)[] = [
   "firstFrameMs",
   "fullQualityMs",
   "bandwidthMbps",
+  "firstRung",
   "finalRung",
   "deviceGB",
 ];

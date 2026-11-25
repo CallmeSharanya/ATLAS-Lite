@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
+import { HeadObjectCommand } from "@aws-sdk/client-s3";
 import { env } from "./env";
 import {
   getClient,
@@ -34,6 +35,10 @@ export type PlaceMeta = {
   raw_bytes?: number;
   orientation_euler_deg?: [number, number, number];
   error?: string | null;
+  /** SHA-256 (hex) the uploader's browser computed before uploading. */
+  upload_sha256?: string;
+  /** How the upload's integrity was checked: by S3 on arrival, or not at all (old uploads). */
+  upload_integrity?: "s3-verified" | "unverified";
 };
 
 export type PublicPlace = Pick<
@@ -113,14 +118,32 @@ export class PlaceAuthError extends Error {
   }
 }
 
+/** True for a 64-character lowercase hex SHA-256. */
+export function isSha256Hex(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+/**
+ * Presigned POST for the raw scan. With the browser's SHA-256, S3 itself
+ * checks the received bytes against it and rejects a corrupted upload.
+ */
 export async function createUpload(
-  id: string
+  id: string,
+  sha256Hex?: string
 ): Promise<{ url: string; fields: Record<string, string> }> {
   return createPresignedPost(getClient(), {
     Bucket: getBucket(),
     Key: `places/${id}/raw/scan.ply`,
     Conditions: [["content-length-range", 1_000_000, env.MAX_UPLOAD_MB * 1_000_000]],
-    Fields: { "Content-Type": "application/octet-stream" },
+    Fields: {
+      "Content-Type": "application/octet-stream",
+      ...(sha256Hex
+        ? {
+            "x-amz-checksum-algorithm": "SHA256",
+            "x-amz-checksum-sha256": Buffer.from(sha256Hex, "hex").toString("base64"),
+          }
+        : {}),
+    },
     Expires: 900,
   });
 }
@@ -155,11 +178,26 @@ export async function completePlaceUpload(id: string): Promise<PlaceMeta> {
     );
   }
 
+  // S3 stored the SHA-256 it verified on arrival; compare it with the browser's.
+  let integrity: PlaceMeta["upload_integrity"] = "unverified";
+  if (place.upload_sha256) {
+    const head = await getClient().send(
+      new HeadObjectCommand({ Bucket: getBucket(), Key: `places/${id}/raw/scan.ply`, ChecksumMode: "ENABLED" })
+    );
+    const stored = head.ChecksumSHA256 ? Buffer.from(head.ChecksumSHA256, "base64").toString("hex") : "";
+    if (stored !== place.upload_sha256) {
+      await deletePrefix(`places/${id}/raw/`);
+      throw new PlaceInputError("The uploaded file does not match its checksum. Please upload it again.");
+    }
+    integrity = "s3-verified";
+  }
+
   const updated: PlaceMeta = {
     ...place,
     status: "uploaded",
     uploaded_at: new Date().toISOString(),
     raw_bytes: object.contentLength,
+    upload_integrity: integrity,
   };
   await savePlace(updated);
   return updated;

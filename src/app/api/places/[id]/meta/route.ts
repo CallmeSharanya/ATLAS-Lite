@@ -5,6 +5,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { appendAudit } from "@/lib/audit";
 import { checkPlaceId, errorResponse } from "@/lib/api";
 import {
   getPlace,
@@ -46,6 +47,12 @@ export async function PATCH(
       updated.orientation_euler_deg = angles as [number, number, number];
     }
     await savePlace(updated);
+    await appendAudit({
+      actor: "admin",
+      action: "place.meta_updated",
+      place_id: id,
+      details: { name: updated.name, orientation: (updated.orientation_euler_deg ?? [0, 0, 0]).map(String) },
+    });
     return NextResponse.json(updated);
   } catch (error) {
     return errorResponse(error, "Unable to update the place");

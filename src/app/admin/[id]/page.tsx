@@ -87,6 +87,7 @@ export default function AdminPlacePage() {
             author
             onPivotReady={handlePivot}
             metricsLabel={`admin:${id}`}
+            startView={pkg.manifest.view}
           />
         ) : (
           <div className="grid h-full place-items-center bg-slate-900 p-6 text-center text-white">

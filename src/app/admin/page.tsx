@@ -5,6 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { AtlasShell, PrimaryButton, StatusNotice } from "@/components/AtlasShell";
 import { adminFetch, AdminRequestError, getAdminToken, setAdminToken } from "@/lib/adminClient";
 
+type DeletedPlace = { id: string; name: string; deleted_at: string; versions: number };
+
 type AdminPlace = {
   id: string;
   name: string;
@@ -20,6 +22,7 @@ export default function AdminPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [deletedPlaces, setDeletedPlaces] = useState<DeletedPlace[]>([]);
 
   const loadPlaces = useCallback(async () => {
     setBusy(true);
@@ -27,6 +30,8 @@ export default function AdminPage() {
     try {
       setPlaces(await adminFetch<AdminPlace[]>("/api/admin/places"));
       setLoggedIn(true);
+      // Restorable places need bucket versioning; an error here just hides the section.
+      setDeletedPlaces(await adminFetch<DeletedPlace[]>("/api/admin/deleted").catch(() => []));
     } catch (reason) {
       if (reason instanceof AdminRequestError && reason.status === 401) {
         setAdminToken("");
@@ -51,17 +56,45 @@ export default function AdminPage() {
   }
 
   async function remove(place: AdminPlace) {
-    if (!window.confirm(`Delete "${place.name}" and every file for it? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete "${place.name}"? If bucket versioning is on, you can restore it later from "Recently deleted".`)) return;
     setNotice("");
     setError("");
     try {
-      const result = await adminFetch<{ deleted: number; remaining: number }>(`/api/places/${place.id}`, {
+      const result = await adminFetch<{ deleted: number; remaining: number; recoverable: boolean }>(`/api/places/${place.id}`, {
         method: "DELETE",
       });
-      setNotice(`Deleted "${place.name}": ${result.deleted} file(s) removed, ${result.remaining} remaining.`);
+      setNotice(
+        `Deleted "${place.name}": ${result.deleted} file(s), ${result.remaining} remaining. ` +
+          (result.recoverable ? "It can be restored below." : "Bucket versioning is off, so this is permanent.")
+      );
       await loadPlaces();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Delete failed.");
+    }
+  }
+
+  async function restore(place: DeletedPlace) {
+    setNotice("");
+    setError("");
+    try {
+      const result = await adminFetch<{ restored: number; status: string }>(`/api/places/${place.id}/restore`, { method: "POST" });
+      setNotice(`Restored "${place.name}" (${result.restored} file(s)); status: ${result.status}.`);
+      await loadPlaces();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Restore failed.");
+    }
+  }
+
+  async function purge(place: DeletedPlace) {
+    if (!window.confirm(`Permanently delete every version of "${place.name}"? This cannot be undone.`)) return;
+    setNotice("");
+    setError("");
+    try {
+      const result = await adminFetch<{ deleted: number; remaining: number }>(`/api/places/${place.id}?permanent=1`, { method: "DELETE" });
+      setNotice(`Permanently deleted "${place.name}": ${result.deleted} version(s) removed, ${result.remaining} remaining.`);
+      await loadPlaces();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Permanent delete failed.");
     }
   }
 
@@ -91,6 +124,9 @@ export default function AdminPage() {
               <button onClick={() => void loadPlaces()} className="font-bold text-[#1f5c4d] underline">
                 Refresh
               </button>
+              <Link href="/admin/storage" className="font-bold text-[#1f5c4d] underline">
+                Storage dashboard
+              </Link>
               <button
                 onClick={() => {
                   setAdminToken("");
@@ -139,6 +175,26 @@ export default function AdminPage() {
                 </tbody>
               </table>
             </div>
+            {deletedPlaces.length > 0 && (
+              <section className="mt-10">
+                <h2 className="text-xl font-bold text-[#18382d]">Recently deleted</h2>
+                <p className="mt-1 text-sm text-[#6d7f73]">Kept as earlier versions in S3, so they can be brought back.</p>
+                <ul className="mt-4 space-y-2">
+                  {deletedPlaces.map((place) => (
+                    <li key={place.id} className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#dce4dc] bg-white px-4 py-3 text-sm">
+                      <div className="flex-1">
+                        <div className="font-bold">{place.name}</div>
+                        <div className="text-xs text-[#8a9b90]">
+                          {place.id} · deleted {new Date(place.deleted_at).toLocaleString()} · {place.versions} stored version(s)
+                        </div>
+                      </div>
+                      <button onClick={() => void restore(place)} className="font-bold text-[#1f5c4d] underline">Restore</button>
+                      <button onClick={() => void purge(place)} className="font-bold text-[#8f3428] underline">Delete permanently</button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </>
         )}
       </main>

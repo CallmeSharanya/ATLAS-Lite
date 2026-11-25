@@ -9,6 +9,7 @@ import { NarrationSheet } from "@/components/NarrationSheet";
 import { SaveOfflineButton } from "@/components/SaveOfflineButton";
 import type { PlacePackage } from "@/lib/content";
 import { packageStorageKey } from "@/lib/offline";
+import type { ViewerMetrics } from "@/components/SplatViewer";
 
 // PlayCanvas only runs in the browser.
 const SplatViewer = dynamic(() => import("@/components/SplatViewer"), { ssr: false });
@@ -95,6 +96,21 @@ function PlacePage() {
   }, [ready, pkg, loadPackage]);
 
   // Signed links last an hour; if the first rung fails, fetch fresh links once.
+  // Tell the server which quality levels this load used (for per-level storage
+  // tiering). Fire-and-forget: it never affects viewing, and fails quietly offline.
+  const reportAccess = useCallback(
+    (metrics: ViewerMetrics) => {
+      const rungs = [...new Set([metrics.firstRung, metrics.finalRung])];
+      void fetch(`/api/places/${id}/access`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ rungs }),
+        keepalive: true,
+      }).catch(() => undefined);
+    },
+    [id]
+  );
+
   const handleLoadError = useCallback(() => {
     if (reloadedOnce.current || offlineCopy) return;
     reloadedOnce.current = true;
@@ -117,6 +133,8 @@ function PlacePage() {
           onHotspotClick={setActiveHotspot}
           onLoadError={handleLoadError}
           metricsLabel={id}
+          onMetrics={reportAccess}
+          startView={pkg.manifest.view}
         />
         <div className="absolute right-3 top-3 z-10 flex flex-col items-end gap-2">
           <Link

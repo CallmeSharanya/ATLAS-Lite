@@ -23,7 +23,10 @@ from typing import Any, Iterator
 import boto3
 from dotenv import load_dotenv
 from gtts import gTTS
+import numpy as np
 from plyfile import PlyData
+
+import storage_ops as ops
 
 logger = logging.getLogger("atlas-worker")
 
@@ -61,6 +64,11 @@ class Config:
     bucket: str
     splat_cpu: bool
     poll_seconds: int
+    audit_lock_days: int
+    tier_window_days: float
+    tier_min_hits: int
+    tier_raw_after_days: float
+    tier_every_minutes: float
 
 
 def load_config() -> Config:
@@ -78,6 +86,11 @@ def load_config() -> Config:
         bucket=os.environ["S3_BUCKET"].strip(),
         splat_cpu=os.getenv("SPLAT_CPU", "0").strip() == "1",
         poll_seconds=max(1, int(os.getenv("POLL_SECONDS", "15"))),
+        audit_lock_days=max(0, int(os.getenv("AUDIT_LOCK_DAYS", "30"))),
+        tier_window_days=max(0.0, float(os.getenv("TIER_WINDOW_DAYS", "30"))),
+        tier_min_hits=max(1, int(os.getenv("TIER_MIN_HITS", "1"))),
+        tier_raw_after_days=max(0.0, float(os.getenv("TIER_RAW_AFTER_DAYS", "1"))),
+        tier_every_minutes=max(0.0, float(os.getenv("TIER_EVERY_MINUTES", "60"))),
     )
 
 
@@ -91,6 +104,10 @@ class Worker:
             aws_secret_access_key=config.secret_access_key,
         )
         self.worker_id = f"{socket.gethostname()}-{os.getpid()}"
+        self.last_tiering: datetime | None = None
+
+    def audit(self, action: str, place_id: str | None, details: dict[str, Any]) -> None:
+        ops.append_audit(self.s3, self.config.bucket, action, place_id, details, self.config.audit_lock_days)
 
     def iter_prefixes(self, prefix: str) -> Iterator[str]:
         paginator = self.s3.get_paginator("list_objects_v2")
@@ -155,6 +172,7 @@ class Worker:
                     error=message,
                     failed_at=utc_now(),
                 )
+                self.audit("place.failed", place_id, {"error": message[:200]})
                 traceback.print_exc()
 
     def should_process(self, meta: dict[str, Any]) -> bool:
@@ -183,8 +201,14 @@ class Worker:
                 self.config.bucket, f"places/{place_id}/raw/scan.ply", str(ply_path)
             )
             validate_ply_header(ply_path)
-            total_splats, source_sh_degree = read_ply_info(ply_path)
+            total_splats, source_sh_degree, start_view = read_ply_info(ply_path)
             ply_sha256 = sha256_file(ply_path)
+            # Second integrity check: the file the worker received must match the
+            # SHA-256 the uploader's browser computed (S3 already checked it on upload).
+            expected = meta.get("upload_sha256")
+            if expected and expected != ply_sha256:
+                self.audit("integrity.failed", place_id, {"expected": expected, "actual": ply_sha256})
+                raise ValueError("Integrity check failed: the stored scan does not match the uploaded file's checksum")
             tooling_version = get_transform_version()
             rung_records = self.build_rungs(
                 ply_path, root, total_splats, source_sh_degree
@@ -203,6 +227,7 @@ class Worker:
                     "python": platform.python_version(),
                 },
                 "rungs": rung_records,
+                "view": start_view,
                 "built_at": utc_now(),
             }
             for record in rung_records:
@@ -220,6 +245,17 @@ class Worker:
                 error=None,
             )
             logger.info("place=%s step=ready rungs=%s", place_id, len(rung_records))
+            self.audit(
+                "place.processed",
+                place_id,
+                {
+                    "rungs": [record["id"] for record in rung_records],
+                    "bytes": [record["bytes"] for record in rung_records],
+                    "splats": total_splats,
+                    "raw_sha256": ply_sha256,
+                    "integrity": "verified" if expected else "unverified",
+                },
+            )
 
     def build_rungs(
         self, ply_path: Path, work_dir: Path, total_splats: int, source_sh_degree: int
@@ -229,7 +265,9 @@ class Worker:
         base = [splat_transform_command()]
         if self.config.splat_cpu:
             base.extend(["-g", "cpu"])
-        base.append("-w")
+        # SOG version 2: splat-transform 3.x writes version 3 by default, which the
+        # PlayCanvas engine used by the viewer (2.23) renders as a grey blob.
+        base.extend(["-w", "--sog-version", "2"])
         for rung_id, keep, requested_sh, min_memory in RUNG_SETTINGS:
             output = work_dir / f"{rung_id}.sog"
             sh_degree = str(min(requested_sh, source_sh_degree))
@@ -244,20 +282,28 @@ class Worker:
                 # splat-transform (v3.12) only allows --decimate as the final action
                 # with a .ply output, so decimate to a temporary PLY, then convert it.
                 decimated = work_dir / f"{rung_id}.decimated.ply"
-                subprocess.run(
-                    [
-                        *base,
-                        str(ply_path),
-                        "--filter-harmonics",
-                        sh_degree,
-                        "--decimate",
-                        str(max(1, int(total_splats * keep))),
-                        str(decimated),
-                    ],
-                    check=True,
-                )
-                subprocess.run([*base, str(decimated), str(output)], check=True)
-                decimated.unlink(missing_ok=True)
+                try:
+                    subprocess.run(
+                        [
+                            *base,
+                            str(ply_path),
+                            "--filter-harmonics",
+                            sh_degree,
+                            "--decimate",
+                            str(max(1, int(total_splats * keep))),
+                            str(decimated),
+                        ],
+                        check=True,
+                    )
+                    subprocess.run([*base, str(decimated), str(output)], check=True)
+                except subprocess.CalledProcessError:
+                    # Some scans cannot be reduced this far (splat-transform stops on
+                    # degenerate point clouds). Skip this rung; the full rung still
+                    # gets built and the manifest simply has fewer rungs.
+                    logger.warning("step=skip rung=%s reason=decimation_failed", rung_id)
+                    continue
+                finally:
+                    decimated.unlink(missing_ok=True)
             elapsed = time.monotonic() - started
             size = output.stat().st_size
             if size <= previous_size:
@@ -328,12 +374,77 @@ class Worker:
                 f"places/{place_id}/content/audio/{hotspot_id}.{language}.mp3",
                 ExtraArgs={"ContentType": "audio/mpeg"},
             )
+            self.audit("audio.created", place_id, {"hotspot": hotspot_id, "language": language})
         finally:
             temp_path.unlink(missing_ok=True)
 
-    def run_once(self) -> None:
+    def tier_storage(self) -> None:
+        """Per-level tiering: keep demanded quality levels hot, move idle ones down."""
+        now = datetime.now(timezone.utc)
+        since = now - timedelta(days=self.config.tier_window_days)
+        for place_id, meta in self.place_records():
+            if meta.get("status") != "ready":
+                continue
+            manifest = self.get_json(f"places/{place_id}/pkg/manifest.json")
+            if not isinstance(manifest, dict) or not manifest.get("rungs"):
+                continue
+            ready_at = parse_timestamp(meta.get("ready_at")) or now
+            age_days = (now - ready_at).total_seconds() / 86400
+            hits = ops.count_hits(self.s3, self.config.bucket, place_id, since)
+            wanted = ops.decide_classes(
+                manifest["rungs"], hits, age_days, self.config.tier_window_days, self.config.tier_min_hits
+            )
+            current = {
+                item["Key"]: (item.get("StorageClass") or "STANDARD", item.get("Size", 0))
+                for item in ops.iter_objects(self.s3, self.config.bucket, f"places/{place_id}/")
+            }
+            plan = {f"places/{place_id}/pkg/{name}": cls for name, cls in wanted.items()}
+            raw_key = f"places/{place_id}/raw/scan.ply"
+            if raw_key in current:
+                plan[raw_key] = ops.raw_class(age_days, self.config.tier_raw_after_days, current[raw_key][1])
+
+            levels = {}
+            for rung in manifest["rungs"]:
+                key = f"places/{place_id}/pkg/{rung['file']}"
+                levels[rung["id"]] = {"hits": hits.get(rung["id"], 0), "class": plan.get(key, "STANDARD")}
+            for key, target in plan.items():
+                if key not in current or current[key][0] == target:
+                    continue
+                before = current[key][0]
+                ops.change_class(self.s3, self.config.bucket, key, target)
+                logger.info("place=%s step=tier key=%s from=%s to=%s", place_id, key, before, target)
+                self.audit(
+                    "storage.tiered",
+                    place_id,
+                    {
+                        "object": key.split("/", 2)[2],
+                        "from": before,
+                        "to": target,
+                        "hits": hits.get(Path(key).stem, 0),
+                        "window_days": str(self.config.tier_window_days),
+                    },
+                )
+            self.put_json(
+                f"tiering/{place_id}.json",
+                {
+                    "place_id": place_id,
+                    "at": utc_now(),
+                    "window_days": self.config.tier_window_days,
+                    "min_hits": self.config.tier_min_hits,
+                    "levels": levels,
+                    "raw_class": plan.get(raw_key),
+                },
+            )
+
+    def run_once(self, force_tiering: bool = False) -> None:
         self.process_pending_uploads()
         self.make_audio()
+        due = self.last_tiering is None or datetime.now(timezone.utc) - self.last_tiering >= timedelta(
+            minutes=self.config.tier_every_minutes
+        )
+        if force_tiering or due:
+            self.tier_storage()
+            self.last_tiering = datetime.now(timezone.utc)
 
     def run_forever(self) -> None:
         while True:
@@ -361,10 +472,20 @@ def validate_ply_header(path: Path) -> None:
         raise ValueError("PLY header is missing an element vertex declaration")
 
 
-def read_ply_info(path: Path) -> tuple[int, int]:
+def read_ply_info(path: Path) -> tuple[int, int, dict[str, Any]]:
     data = PlyData.read(str(path))
     vertex = data["vertex"]
     names = {str(name) for name in vertex.data.dtype.names or ()}
+    if not {"x", "y", "z"} <= names:
+        raise ValueError("PLY has no x, y, z positions, so it is not a splat scan")
+    # A broken export can hold many copies of one point (all at the same place),
+    # which converts into an empty scene; reject it with a clear message.
+    extent = max(float(vertex.data[axis].max() - vertex.data[axis].min()) for axis in ("x", "y", "z"))
+    if len(vertex.data) == 0 or not extent > 0:
+        raise ValueError(
+            f"PLY has no usable 3D data: all {len(vertex.data)} splats are at the same point. "
+            "Re-export the scan from Scaniverse (Splat mode, after processing finishes) and upload again."
+        )
     rest_count = sum(name.startswith("f_rest_") for name in names)
     if rest_count >= 45:
         sh_degree = 3
@@ -374,7 +495,24 @@ def read_ply_info(path: Path) -> tuple[int, int]:
         sh_degree = 1
     else:
         sh_degree = 0
-    return len(vertex.data), sh_degree
+    return len(vertex.data), sh_degree, start_view(vertex.data)
+
+
+def start_view(vertex: Any) -> dict[str, Any]:
+    """Where the viewer should first look, in the splat's own coordinates.
+
+    Scans include far-away background (Scaniverse adds a shell hundreds of
+    metres out), so the bounding box is useless for framing. Look at the
+    median point instead, far enough back to show the closest 60% of the
+    splats (the scanned subject, usually before the room around it).
+    """
+    xyz = np.stack([vertex["x"], vertex["y"], vertex["z"]], axis=1).astype(np.float64)
+    median = np.median(xyz, axis=0)
+    radius = float(np.percentile(np.linalg.norm(xyz - median, axis=1), 60))
+    return {
+        "target": [round(float(value), 4) for value in median],
+        "radius": round(max(radius, 0.05), 4),
+    }
 
 
 def sha256_file(path: Path) -> str:
@@ -416,7 +554,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     worker = Worker(load_config())
     if args.once:
-        worker.run_once()
+        worker.run_once(force_tiering=True)
     else:
         worker.run_forever()
 
