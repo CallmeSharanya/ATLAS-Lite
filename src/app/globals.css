@@ -3,10 +3,23 @@
 /* ── Atlas Lite Design System ────────────────────────────── */
 /* Palette: "Terracotta & Indigo" — warm Indian heritage     */
 
+/* Fonts come from next/font (layout.tsx) as CSS variables with generated
+   family names, so they must be referenced through the variables. */
+@theme inline {
+  --font-poster: var(--font-anton), "Impact", sans-serif;
+  --font-display: var(--font-instrument), Georgia, serif;
+  --font-body: var(--font-sora), system-ui, sans-serif;
+}
+
 @theme {
-  /* Fonts */
-  --font-display: "Instrument Serif", serif;
-  --font-body: "Sora", sans-serif;
+  /* Poster palette: night ink, dusk, temple red, warm gold, cream */
+  --color-night: #140e0c;
+  --color-dusk: #2a1a22;
+  --color-temple: #7c1d1a;
+  --color-terracotta-deep: #a8492b;
+  --color-gold-soft: #e8b55c;
+  --color-gold-pale: #f2d08b;
+  --color-cream: #f4e6d0;
 
   /* Backgrounds */
   --color-bg-deep: #0C0A09;
@@ -231,4 +244,119 @@ body {
 .atlas-pin.active .atlas-pin-head {
   background: linear-gradient(145deg, #D4A843 0%, #F2CC8F 100%);
   border-color: rgba(255,255,255,0.4);
+}
+
+/* ── Poster look (public pages) ──────────────────────────── */
+
+.poster-page {
+  background: var(--color-night);
+  color: var(--color-cream);
+}
+
+/* Tall condensed poster title. */
+.poster-title {
+  font-family: var(--font-poster);
+  text-transform: uppercase;
+  line-height: 0.88;
+  letter-spacing: 0;
+}
+.serif-italic {
+  font-family: var(--font-display);
+  font-style: italic;
+}
+.eyebrow {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+}
+
+/* Fine print grain over photographs: still, never flickering. */
+.grain {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  opacity: 0.12;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1.4 -0.2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+/* Slow drift on a photograph (Ken Burns). */
+@keyframes kenBurns {
+  from { transform: scale(1.04) translate3d(0, 0, 0); }
+  to   { transform: scale(1.12) translate3d(-1.5%, -1%, 0); }
+}
+.ken-burns {
+  animation: kenBurns 30s ease-in-out infinite alternate;
+}
+
+/* Buttons. */
+.btn-gold,
+.btn-ghost {
+  display: inline-flex;
+  min-height: 3.25rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 999px;
+  padding: 0 1.6rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition: background-color 0.4s ease, color 0.4s ease, transform 0.3s ease;
+}
+.btn-gold {
+  background: var(--color-gold-soft);
+  color: var(--color-night);
+}
+.btn-gold:hover:not(:disabled) { background: var(--color-gold-pale); }
+.btn-ghost {
+  border: 1px solid rgba(244, 230, 208, 0.6);
+  background: rgba(20, 14, 12, 0.25);
+  color: var(--color-cream);
+  backdrop-filter: blur(6px);
+}
+.btn-ghost:hover:not(:disabled) { background: rgba(20, 14, 12, 0.5); }
+.btn-gold:active:not(:disabled), .btn-ghost:active:not(:disabled) { transform: scale(0.98); }
+.btn-gold:disabled, .btn-ghost:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Text link with an underline that draws in. */
+.draw-link {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-size: 0% 1px;
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  transition: background-size 0.5s ease;
+}
+.draw-link:hover { background-size: 100% 1px; }
+
+/* Form fields on dark glass. */
+.poster-field {
+  margin-top: 0.5rem;
+  min-height: 3rem;
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid rgba(244, 230, 208, 0.25);
+  background: rgba(0, 0, 0, 0.3);
+  padding: 0 1rem;
+  color: var(--color-cream);
+  outline: none;
+  transition: border-color 0.3s ease;
+}
+.poster-field::placeholder { color: rgba(244, 230, 208, 0.4); }
+.poster-field:focus { border-color: var(--color-gold-soft); }
+
+/* Slow pulse around hotspot markers. */
+@keyframes hotspotRing {
+  0%   { transform: scale(0.7); opacity: 0.7; }
+  100% { transform: scale(2.1); opacity: 0; }
+}
+.hotspot-ring {
+  animation: hotspotRing 2.2s ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ken-burns, .hotspot-ring { animation: none; }
 }

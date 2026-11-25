@@ -1,8 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import { useMemo, useState } from "react";
-import { AtlasShell, PrimaryButton, StatusNotice } from "@/components/AtlasShell";
+import { AnimatePresence, motion } from "motion/react";
+import { Photo } from "@/components/poster/Photo";
+import { PosterFooter } from "@/components/poster/PosterFooter";
+import { PosterNav } from "@/components/poster/PosterNav";
+import { PosterTitle } from "@/components/poster/PosterTitle";
+import { PHOTOS } from "@/components/poster/photos";
 
 /** accuracy is in metres; null when the location was typed in by hand. */
 type Location = { lat: number; lng: number; accuracy: number | null };
@@ -161,95 +165,224 @@ export default function ScanPage() {
     });
   }
 
+  const notice = (tone: "info" | "ok" | "error") =>
+    `rounded-2xl border px-4 py-3 text-sm ${
+      tone === "error"
+        ? "border-terracotta-deep/70 bg-temple/40"
+        : tone === "info"
+          ? "border-gold-soft/50 bg-night/40"
+          : "border-[#7fb69a]/50 bg-[#1f5c4d]/40"
+    }`;
+
   return (
-    <AtlasShell eyebrow="Preserve a place">
-      <main className="mx-auto max-w-2xl px-5 py-10 sm:px-8">
-        <Link href="/" className="text-sm font-bold text-[#1f5c4d]">← Back home</Link>
-        <div className="mt-8">
-          <p className="text-sm font-bold uppercase tracking-[0.18em] text-[#c47a3a]">New scan</p>
-          <h1 className="mt-3 text-4xl font-bold tracking-tight text-[#18382d]">Help someone see this place.</h1>
-          <div className="mt-8 grid grid-cols-4 gap-2">
-            {steps.map((label, index) => <div key={label} className={`h-1.5 rounded-full ${index <= step ? "bg-[#1f5c4d]" : "bg-[#dce4dc]"}`} title={label} />)}
-          </div>
-          <p className="mt-3 text-sm font-semibold text-[#6d7f73]">Step {step + 1} of 4 · {steps[step]}</p>
+    <div className="poster-page relative min-h-dvh overflow-hidden">
+      <div className="absolute inset-0">
+        <Photo photo={PHOTOS["gopuram-tank-illustration"]} position="50% 40%" drift />
+        <div className="absolute inset-0 bg-gradient-to-b from-night/35 via-night/55 to-night" />
+        <div className="grain" />
+      </div>
+      <PosterNav />
+      <main className="relative z-10 mx-auto max-w-2xl px-5 pb-20 pt-28 sm:px-8">
+        <p className="eyebrow opacity-80">New scan</p>
+        <PosterTitle text="Preserve a place" className="mt-3 text-[clamp(3.2rem,12vw,6.5rem)] text-gold-pale" stagger={0.03} />
+
+        {/* progress: four bars, only the current label on phones */}
+        <div className="mt-8 grid grid-cols-4 gap-2">
+          {steps.map((label, index) => (
+            <div key={label} className="text-center">
+              <div className="h-1 overflow-hidden rounded-full bg-white/20">
+                <motion.div
+                  className="h-full bg-gold-soft"
+                  initial={false}
+                  animate={{ width: index <= step ? "100%" : "0%" }}
+                  transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
+                />
+              </div>
+              <p
+                className={`mt-2 text-[10px] font-semibold uppercase tracking-[0.18em] ${
+                  index === step ? "text-gold-pale" : "hidden opacity-50 sm:block"
+                }`}
+              >
+                {label}
+              </p>
+            </div>
+          ))}
         </div>
-        <section className="mt-8 rounded-3xl border border-[#dce4dc] bg-white p-6 shadow-[0_8px_24px_rgba(35,65,48,0.06)] sm:p-8">
-          {step === 0 && (
-            <>
-              <h2 className="text-2xl font-bold">A quick promise</h2>
-              <p className="mt-3 leading-7 text-[#5f7167]">Please make sure your scan respects people and the place you are visiting.</p>
-              <label className="mt-7 flex gap-3 rounded-2xl bg-[#f2f7f3] p-4 text-sm font-semibold leading-6">
-                <input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} className="mt-1 size-5 accent-[#1f5c4d]" />
-                <span>No identifiable people appear in my scan and I have permission to scan this site.</span>
-              </label>
-            </>
-          )}
-          {step === 1 && (
-            <>
-              <h2 className="text-2xl font-bold">Make the scan</h2>
-              <ol className="mt-6 space-y-4 text-[#5f7167]">
-                {["Open Scaniverse and record a splat scan.", "Move slowly around the place. Overcast light works well.", "Avoid shiny surfaces and people.", "Tap Share → Export Model → PLY, then save the file here."].map((item, index) => <li key={item} className="flex gap-4"><span className="grid size-7 shrink-0 place-items-center rounded-full bg-[#e6f0eb] text-sm font-bold text-[#1f5c4d]">{index + 1}</span><span>{item}</span></li>)}
-              </ol>
-            </>
-          )}
-          {step === 2 && (
-            <>
-              <h2 className="text-2xl font-bold">Where is this place?</h2>
-              <p className="mt-3 leading-7 text-[#5f7167]">We use your location only to help visitors find this scan. It is not saved as visitor data.</p>
-              <button onClick={getLocation} disabled={busy} className="mt-7 min-h-14 w-full rounded-2xl border-2 border-[#1f5c4d] px-5 py-4 font-bold text-[#1f5c4d] disabled:opacity-50">{busy ? "Finding your location…" : location ? "Update location" : "Use my current location"}</button>
-              {location && (
-                <div className="mt-4">
-                  <StatusNotice tone={accuracyWarning ? "info" : "success"}>
-                    {location.accuracy == null
-                      ? `Location entered by hand: ${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}.`
-                      : accuracyWarning
-                        ? `Location found, but accuracy is about ${Math.round(location.accuracy)} m. Consider moving closer to the site.`
-                        : `Location ready (about ${Math.round(location.accuracy)} m accuracy).`}
-                  </StatusNotice>
-                </div>
+
+        <section className="relative mt-8 overflow-hidden rounded-[28px] border border-cream/15 bg-night/70 p-6 shadow-[0_24px_60px_rgba(0,0,0,0.4)] backdrop-blur-md sm:p-8">
+          <span className="poster-title pointer-events-none absolute -right-2 -top-4 text-[9rem] text-white/[0.06]" aria-hidden>
+            {String(step + 1).padStart(2, "0")}
+          </span>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={step}
+              initial={{ opacity: 0, x: 24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -24 }}
+              transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+              className="relative"
+            >
+              {step === 0 && (
+                <>
+                  <h2 className="poster-title text-4xl text-gold-soft">A quick promise</h2>
+                  <p className="serif-italic mt-3 text-xl leading-snug opacity-90">
+                    Please make sure your scan respects people and the place you are visiting.
+                  </p>
+                  <label className="mt-7 flex cursor-pointer gap-3 rounded-2xl border border-cream/15 bg-black/30 p-4 text-sm font-semibold leading-6 transition hover:border-gold-soft/60">
+                    <input
+                      type="checkbox"
+                      checked={consent}
+                      onChange={(event) => setConsent(event.target.checked)}
+                      className="mt-1 size-5 shrink-0 accent-[#e8b55c]"
+                    />
+                    <span>No identifiable people appear in my scan and I have permission to scan this site.</span>
+                  </label>
+                </>
               )}
-              <details className="mt-5 rounded-2xl bg-[#f2f7f3] p-4 text-sm">
-                <summary className="cursor-pointer font-bold text-[#1f5c4d]">Enter the location yourself</summary>
-                <p className="mt-2 leading-6 text-[#5f7167]">
-                  In Google Maps, right-click (or long-press) the exact spot and tap the numbers at the top to copy them.
-                </p>
-                <div className="mt-3 flex gap-2">
-                  <input
-                    value={manualText}
-                    onChange={(event) => setManualText(event.target.value)}
-                    placeholder="12.9716, 77.5946"
-                    inputMode="decimal"
-                    aria-label="Latitude and longitude"
-                    className="min-h-12 w-full rounded-xl border border-[#cbd8ce] px-4 outline-none focus:border-[#1f5c4d]"
-                  />
-                  <button
-                    onClick={useManualLocation}
-                    disabled={!manualText.trim()}
-                    className="min-h-12 rounded-xl bg-[#1f5c4d] px-4 font-bold text-white disabled:opacity-50"
-                  >
-                    Use
+              {step === 1 && (
+                <>
+                  <h2 className="poster-title text-4xl text-gold-soft">Make the scan</h2>
+                  <ol className="mt-6 space-y-4">
+                    {[
+                      "Open Scaniverse and record a splat scan.",
+                      "Move slowly around the place. Overcast light works well.",
+                      "Avoid shiny surfaces and people.",
+                      "Tap Share → Export Model → PLY, then save the file here.",
+                    ].map((item, index) => (
+                      <li key={item} className="flex gap-4">
+                        <span className="poster-title grid size-9 shrink-0 place-items-center rounded-full bg-gold-soft text-lg text-night">
+                          {index + 1}
+                        </span>
+                        <span className="serif-italic pt-1 text-xl leading-snug">{item}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </>
+              )}
+              {step === 2 && (
+                <>
+                  <h2 className="poster-title text-4xl text-gold-soft">Where is this place?</h2>
+                  <p className="serif-italic mt-3 text-xl leading-snug opacity-90">
+                    We use the location only to help visitors find this scan. It is not saved as visitor data.
+                  </p>
+                  <button onClick={getLocation} disabled={busy} className="btn-ghost mt-7 w-full border-gold-soft text-gold-pale">
+                    {busy ? "Finding your location…" : location ? "Update location" : "Use my current location"}
                   </button>
-                </div>
-              </details>
-            </>
-          )}
-          {step === 3 && (
-            <>
-              <h2 className="text-2xl font-bold">Send the scan</h2>
-              <label className="mt-6 block text-sm font-bold">Place name<input value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Old temple doorway" className="mt-2 min-h-12 w-full rounded-xl border border-[#cbd8ce] px-4 font-normal outline-none focus:border-[#1f5c4d]" /></label>
-              <label className="mt-5 block text-sm font-bold">Upload code<input type="password" value={uploadCode} onChange={(event) => setUploadCode(event.target.value)} placeholder="Shared passphrase" className="mt-2 min-h-12 w-full rounded-xl border border-[#cbd8ce] px-4 font-normal outline-none focus:border-[#1f5c4d]" /></label>
-              <label className="mt-5 block text-sm font-bold">PLY file<input type="file" accept=".ply" onChange={(event) => setFile(event.target.files?.[0] || null)} className="mt-2 block w-full rounded-xl border border-dashed border-[#9fb8a6] p-4 text-sm font-normal" /></label>
-              {file && <p className="mt-2 text-sm text-[#6d7f73]">{file.name} · {(file.size / 1024 / 1024).toFixed(1)} MB</p>}
-              {upload && <div className="mt-6"><div className="h-3 overflow-hidden rounded-full bg-[#e6f0eb]"><div className="h-full bg-[#1f5c4d] transition-all" style={{ width: `${progress}%` }} /></div><p className="mt-2 text-sm font-semibold text-[#5f7167]">Uploading… {progress}%</p></div>}
-            </>
-          )}
-          {error && <div className="mt-6"><StatusNotice>{error}</StatusNotice></div>}
-          <div className="mt-8 flex gap-3">
-            {step > 0 && <button onClick={() => setStep(step - 1)} disabled={busy} className="min-h-14 rounded-2xl border border-[#cbd8ce] px-5 font-bold text-[#375247]">Back</button>}
-            <div className="flex-1">{step < 3 ? <PrimaryButton disabled={!canContinue} onClick={() => { setError(""); setStep(step + 1); }}>{canContinue ? "Continue" : "Please complete this step"}</PrimaryButton> : <PrimaryButton onClick={beginUpload} disabled={!canContinue || busy}>{checking ? "Checking file…" : busy ? "Uploading scan…" : "Upload scan"}</PrimaryButton>}</div>
+                  {location && (
+                    <div className={`mt-4 ${notice(accuracyWarning ? "info" : "ok")}`}>
+                      {location.accuracy == null
+                        ? `Location entered by hand: ${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}.`
+                        : accuracyWarning
+                          ? `Location found, but accuracy is about ${Math.round(location.accuracy)} m. Consider moving closer to the site.`
+                          : `Location ready (about ${Math.round(location.accuracy)} m accuracy).`}
+                    </div>
+                  )}
+                  <details className="mt-5 rounded-2xl border border-cream/15 bg-black/20 p-4 text-sm">
+                    <summary className="cursor-pointer font-semibold uppercase tracking-[0.14em] text-gold-pale">
+                      Enter the location yourself
+                    </summary>
+                    <p className="mt-2 leading-6 opacity-80">
+                      In Google Maps, right-click (or long-press) the exact spot and tap the numbers at the top to copy them.
+                    </p>
+                    <div className="mt-3 flex gap-2">
+                      <input
+                        value={manualText}
+                        onChange={(event) => setManualText(event.target.value)}
+                        placeholder="12.9716, 77.5946"
+                        inputMode="decimal"
+                        aria-label="Latitude and longitude"
+                        className="poster-field mt-0"
+                      />
+                      <button onClick={useManualLocation} disabled={!manualText.trim()} className="btn-gold min-h-12 px-5">
+                        Use
+                      </button>
+                    </div>
+                  </details>
+                </>
+              )}
+              {step === 3 && (
+                <>
+                  <h2 className="poster-title text-4xl text-gold-soft">Send the scan</h2>
+                  <label className="mt-6 block text-xs font-semibold uppercase tracking-[0.16em]">
+                    Place name
+                    <input
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      placeholder="e.g. Old temple doorway"
+                      className="poster-field font-normal normal-case tracking-normal"
+                    />
+                  </label>
+                  <label className="mt-5 block text-xs font-semibold uppercase tracking-[0.16em]">
+                    Upload code
+                    <input
+                      type="password"
+                      value={uploadCode}
+                      onChange={(event) => setUploadCode(event.target.value)}
+                      placeholder="Shared passphrase"
+                      className="poster-field font-normal normal-case tracking-normal"
+                    />
+                  </label>
+                  <label className="mt-5 block text-xs font-semibold uppercase tracking-[0.16em]">
+                    PLY file
+                    <input
+                      type="file"
+                      accept=".ply"
+                      onChange={(event) => setFile(event.target.files?.[0] || null)}
+                      className="mt-2 block w-full rounded-xl border border-dashed border-gold-soft/60 bg-black/20 p-4 text-sm font-normal normal-case tracking-normal file:mr-4 file:rounded-full file:border-0 file:bg-gold-soft file:px-4 file:py-2 file:text-xs file:font-bold file:uppercase file:text-night"
+                    />
+                  </label>
+                  {file && (
+                    <p className="mt-2 text-sm opacity-80">
+                      {file.name} · {(file.size / 1024 / 1024).toFixed(1)} MB
+                    </p>
+                  )}
+                  {upload && (
+                    <div className="mt-6">
+                      <div className="h-2 overflow-hidden rounded-full bg-white/15">
+                        <motion.div className="h-full bg-gold-soft" animate={{ width: `${progress}%` }} transition={{ ease: "easeOut" }} />
+                      </div>
+                      <p className="eyebrow mt-2 opacity-80">Uploading… {progress}%</p>
+                    </div>
+                  )}
+                </>
+              )}
+            </motion.div>
+          </AnimatePresence>
+          {error && <div className={`mt-6 ${notice("error")}`}>{error}</div>}
+          <div className="relative mt-8 flex gap-3">
+            {step > 0 && (
+              <button onClick={() => setStep(step - 1)} disabled={busy} className="btn-ghost">
+                Back
+              </button>
+            )}
+            <button
+              onClick={
+                step < 3
+                  ? () => {
+                      setError("");
+                      setStep(step + 1);
+                    }
+                  : beginUpload
+              }
+              disabled={!canContinue || (step === 3 && busy)}
+              className="btn-gold flex-1"
+            >
+              {step < 3
+                ? canContinue
+                  ? "Continue"
+                  : "Please complete this step"
+                : checking
+                  ? "Checking file…"
+                  : busy
+                    ? "Uploading scan…"
+                    : "Upload scan"}
+            </button>
           </div>
         </section>
       </main>
-    </AtlasShell>
+      <div className="relative">
+        <PosterFooter />
+      </div>
+    </div>
   );
 }

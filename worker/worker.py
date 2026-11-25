@@ -391,17 +391,28 @@ class Worker:
             ready_at = parse_timestamp(meta.get("ready_at")) or now
             age_days = (now - ready_at).total_seconds() / 86400
             hits = ops.count_hits(self.s3, self.config.bucket, place_id, since)
-            wanted = ops.decide_classes(
-                manifest["rungs"], hits, age_days, self.config.tier_window_days, self.config.tier_min_hits
-            )
             current = {
                 item["Key"]: (item.get("StorageClass") or "STANDARD", item.get("Size", 0))
                 for item in ops.iter_objects(self.s3, self.config.bucket, f"places/{place_id}/")
             }
+            current_by_file = {
+                rung["file"]: current.get(f"places/{place_id}/pkg/{rung['file']}", ("STANDARD", 0))[0]
+                for rung in manifest["rungs"]
+            }
+            wanted = ops.decide_classes(
+                manifest["rungs"],
+                hits,
+                age_days,
+                self.config.tier_window_days,
+                self.config.tier_min_hits,
+                current_by_file,
+            )
             plan = {f"places/{place_id}/pkg/{name}": cls for name, cls in wanted.items()}
             raw_key = f"places/{place_id}/raw/scan.ply"
             if raw_key in current:
-                plan[raw_key] = ops.raw_class(age_days, self.config.tier_raw_after_days, current[raw_key][1])
+                plan[raw_key] = ops.raw_class(
+                    age_days, self.config.tier_raw_after_days, current[raw_key][1], current[raw_key][0]
+                )
 
             levels = {}
             for rung in manifest["rungs"]:

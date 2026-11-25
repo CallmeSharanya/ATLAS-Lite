@@ -6,6 +6,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Reveal } from "@/components/poster/Reveal";
+import { paletteFor } from "@/components/poster/palette";
 
 export interface Place {
   id: string;
@@ -200,35 +202,61 @@ export type PlaceSummary = {
 };
 
 const STATUS_COPY: Record<string, string> = {
-  ready: "Ready to explore",
+  ready: "Ready to explore in 3D",
   uploaded: "Being prepared",
   processing: "Being prepared",
   failed: "Could not be prepared",
 };
 
 /**
- * Simple card for places from the API (no image or category data).
- * Ready places link to the 3D viewer at /p/[id].
+ * Poster card for a place: its own colour scheme and its name in tall
+ * condensed type. (No stock photograph: those show other temples, not the
+ * scanned place.) Ready places open the 3D viewer.
  */
-export function PlaceCard({ place }: { place: PlaceSummary }) {
+export function PlaceCard({ place, index = 0 }: { place: PlaceSummary; index?: number }) {
+  const palette = paletteFor(place.id);
   const ready = place.status === "ready";
+  const long = place.name.length > 14;
+  const distance =
+    place.distance_m === undefined
+      ? null
+      : place.distance_m < 1000
+        ? `${Math.round(place.distance_m)} m away`
+        : `${(place.distance_m / 1000).toFixed(1)} km away`;
+
   return (
-    <Link
-      href={`/p/${place.id}`}
-      className="block rounded-3xl border border-[#dce4dc] bg-white p-6 shadow-[0_8px_24px_rgba(35,65,48,0.06)] transition hover:border-[#1f5c4d]"
-    >
-      <p className={`text-xs font-bold uppercase tracking-[0.16em] ${ready ? "text-[#1f5c4d]" : "text-[#c47a3a]"}`}>
-        {STATUS_COPY[place.status] ?? place.status}
-      </p>
-      <h3 className="mt-2 text-xl font-bold tracking-tight text-[#18382d]">{place.name}</h3>
-      {place.distance_m !== undefined && (
-        <p className="mt-1 text-sm text-[#6d7f73]">
-          {place.distance_m < 1000
-            ? `${Math.round(place.distance_m)} m away`
-            : `${(place.distance_m / 1000).toFixed(1)} km away`}
-        </p>
-      )}
-      <p className="mt-5 text-sm font-bold text-[#1f5c4d]">{ready ? "Open 3D →" : "See status →"}</p>
-    </Link>
+    <Reveal delay={(index % 3) * 0.12} className="h-full">
+      <Link
+        href={`/p/${place.id}`}
+        className="group relative flex aspect-[4/5] flex-col justify-between overflow-hidden rounded-[28px] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.4)] outline-none ring-gold-soft transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1.5 focus-visible:ring-4"
+        style={{ background: palette.background }}
+      >
+        <div className="grain" />
+        <div className="relative">
+          <p className="eyebrow" style={{ color: palette.caption, opacity: 0.8 }}>
+            {STATUS_COPY[place.status] ?? place.status}
+          </p>
+          <h3
+            className={`poster-title mt-4 break-words transition-[letter-spacing] duration-700 group-hover:tracking-[0.02em] ${
+              long ? "text-[clamp(2.6rem,9vw,3.6rem)]" : "text-[clamp(3.4rem,12vw,5rem)]"
+            }`}
+            style={{ color: palette.title }}
+          >
+            {place.name}
+          </h3>
+        </div>
+        <span className="poster-title pointer-events-none absolute -bottom-6 -right-2 text-[9rem] text-white/[0.06]" aria-hidden>
+          {String(index + 1).padStart(2, "0")}
+        </span>
+        <div className="relative flex items-end justify-between gap-3">
+          <span className="serif-italic text-lg" style={{ color: palette.caption }}>
+            {distance ?? (ready ? "Walk around it" : "Check its status")}
+          </span>
+          <span className="btn-gold min-h-10 px-4 text-[11px] transition-transform duration-300 group-hover:translate-x-1">
+            {ready ? "Open 3D →" : "Status →"}
+          </span>
+        </div>
+      </Link>
+    </Reveal>
   );
 }

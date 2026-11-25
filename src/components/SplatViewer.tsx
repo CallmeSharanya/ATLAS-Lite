@@ -57,6 +57,8 @@ export type SplatViewerProps = {
   onLoadError?: (message: string) => void;
   /** Called once per load with the metrics (the place page reports downloaded rungs). */
   onMetrics?: (metrics: ViewerMetrics) => void;
+  /** Called once the first quality level is on screen (used to lift the intro poster). */
+  onFirstFrame?: () => void;
   /** Saved with the metrics, for example the place id. */
   metricsLabel?: string;
   /** Where to look first, in the splat's own coordinates (from the manifest). */
@@ -135,6 +137,7 @@ export default function SplatViewer({
   onPivotReady,
   onLoadError,
   onMetrics,
+  onFirstFrame,
   metricsLabel = "",
   startView,
   className,
@@ -147,7 +150,7 @@ export default function SplatViewer({
   const orientationRef = useRef(orientation_euler_deg);
   const startViewRef = useRef(startView);
   startViewRef.current = startView;
-  const callbacksRef = useRef({ onPivotReady, onLoadError, onMetrics });
+  const callbacksRef = useRef({ onPivotReady, onLoadError, onMetrics, onFirstFrame });
 
   const [status, setStatus] = useState("Loading 3D scene…");
   const [error, setError] = useState<string | null>(null);
@@ -156,7 +159,7 @@ export default function SplatViewer({
   const [currentRung, setCurrentRung] = useState<string | null>(null);
 
   hotspotsRef.current = hotspots;
-  callbacksRef.current = { onPivotReady, onLoadError, onMetrics };
+  callbacksRef.current = { onPivotReady, onLoadError, onMetrics, onFirstFrame };
 
   // The rung list as a stable key, so a new package (fresh links) reloads.
   const ladder: ViewerRung[] = rungs?.length ? rungs : url ? [{ id: "r0", url }] : [];
@@ -330,7 +333,11 @@ export default function SplatViewer({
         }
         const worldCenter = new pc.Vec3();
         firstEntity.getWorldTransform().transformPoint(center, worldCenter);
-        camera.setPosition(worldCenter.x, worldCenter.y + radius * 0.15, worldCenter.z + radius * 2.6);
+        // The camera's field of view is vertical, so a tall phone screen sees less
+        // sideways: step back by the aspect ratio to keep the subject in frame.
+        const aspect = container.clientWidth / Math.max(1, container.clientHeight);
+        const distance = radius * 2.6 * Math.max(1, 1 / Math.max(aspect, 0.3));
+        camera.setPosition(worldCenter.x, worldCenter.y + radius * 0.15, worldCenter.z + distance);
         camera.lookAt(worldCenter);
         camera.addComponent("script");
         const controls = camera.script?.create(CameraControls, {
@@ -345,6 +352,7 @@ export default function SplatViewer({
         await waitFrames(2);
         if (disposed) return;
         const firstFrameMs = performance.now() - started;
+        callbacksRef.current.onFirstFrame?.();
         const bytesPerSec = first.bytes / first.seconds;
 
         // Choose the largest rung that fits the time budget and device memory.
@@ -438,13 +446,17 @@ export default function SplatViewer({
             type="button"
             onClick={() => onHotspotClick?.(hotspot.id)}
             style={{ display: "none" }}
-            className={`pointer-events-auto absolute left-0 top-0 flex min-h-11 items-center gap-2 rounded-full border-2 px-3 py-2 text-sm font-bold shadow-lg ${
+            className={`group pointer-events-auto absolute left-0 top-0 flex min-h-11 items-center gap-2.5 rounded-full py-2 pl-2 pr-4 text-[12px] font-semibold uppercase tracking-[0.14em] shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md transition-colors duration-300 ${
               activeHotspotId === hotspot.id
-                ? "border-white bg-[#c47a3a] text-white"
-                : "border-white/80 bg-[#1f5c4d]/90 text-white"
+                ? "bg-gold-soft text-night"
+                : "bg-night/70 text-cream hover:bg-night/85"
             }`}
           >
-            <span className="size-2.5 rounded-full bg-white" aria-hidden />
+            {/* glowing marker with a slow ring, like a lamp on the monument */}
+            <span className="relative grid size-6 place-items-center" aria-hidden>
+              <span className="hotspot-ring absolute inset-0 rounded-full bg-gold-soft/60" />
+              <span className="relative size-3 rounded-full bg-gold-pale shadow-[0_0_12px_#f2d08b]" />
+            </span>
             {hotspot.label}
           </button>
         ))}

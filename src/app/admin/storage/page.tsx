@@ -133,7 +133,7 @@ export default function StoragePage() {
               <h2 className="text-xl font-bold text-[#18382d]">Protection</h2>
               <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <Setting label="Versioning (backup)" value={report.bucket.versioning} good={report.bucket.versioning === "Enabled"} />
-                <Setting label="Replication (remote copy)" value={report.bucket.replication} good={report.bucket.replication !== "Off"} />
+                <Setting label="Replication (replica copy)" value={report.bucket.replication} good={report.bucket.replication !== "Off"} />
                 <Setting label="Encryption at rest" value={report.bucket.encryption} good={report.bucket.encryption !== "Off"} />
                 <Setting label="Object Lock (write-once)" value={report.bucket.objectLock} good={report.bucket.objectLock === "Enabled"} />
                 <Setting

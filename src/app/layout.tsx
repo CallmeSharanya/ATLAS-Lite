@@ -1,21 +1,31 @@
 import type { Metadata, Viewport } from "next";
-import { Instrument_Serif, Sora } from "next/font/google";
+import { Anton, Instrument_Serif, Sora } from "next/font/google";
 import "./globals.css";
 import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 
 /* ── Fonts ───────────────────────────────────────────────── */
+/* Anton: tall condensed poster titles. Instrument Serif: italic captions.
+   Sora: body text. Exposed as CSS variables and mapped in globals.css. */
 
-const instrumentSerif = Instrument_Serif({
+const anton = Anton({
   weight: "400",
   subsets: ["latin"],
   display: "swap",
-  variable: "--font-display",
+  variable: "--font-anton",
+});
+
+const instrumentSerif = Instrument_Serif({
+  weight: "400",
+  style: ["normal", "italic"],
+  subsets: ["latin"],
+  display: "swap",
+  variable: "--font-instrument",
 });
 
 const sora = Sora({
   subsets: ["latin"],
   display: "swap",
-  variable: "--font-body",
+  variable: "--font-sora",
   weight: ["300", "400", "500", "600", "700"],
 });
 
@@ -32,7 +42,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,
-  themeColor: "#0C0A09",
+  themeColor: "#140e0c",
 };
 
 /* ── Root Layout ─────────────────────────────────────────── */
@@ -41,10 +51,7 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html
-      lang="en"
-      className={`${instrumentSerif.variable} ${sora.variable}`}
-    >
+    <html lang="en" className={`${anton.variable} ${instrumentSerif.variable} ${sora.variable}`}>
       <body className="min-h-dvh bg-bg-deep text-text-primary antialiased">
         <ServiceWorkerRegister />
         {children}

@@ -149,34 +149,40 @@ def decide_classes(
     place_age_days: float,
     window_days: float,
     min_hits: int,
+    current: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Wanted storage class per rung file name.
 
     - The first rung is always hot: every visitor downloads it first.
-    - A new place stays hot until it has been live for a full window, so there
-      is enough access data to judge it.
-    - Afterwards, a rung downloaded at least ``min_hits`` times in the window
-      stays hot; one that is not moves to Standard-IA (cheaper to store,
-      still instant to read).
     - Files under 128 KiB stay hot (colder classes would bill them as 128 KiB).
+    - A rung downloaded at least ``min_hits`` times in the window is hot,
+      promoting it back if it had been moved down.
+    - Without enough evidence (the place has not been live for a full window)
+      a rung keeps its current class: no data is no reason to move it.
+    - Otherwise an unused rung moves to Standard-IA (cheaper to store, still
+      instant to read).
     """
+    current = current or {}
     wanted: dict[str, str] = {}
     for index, rung in enumerate(rungs):
         name = rung["file"]
-        if index == 0 or rung.get("bytes", 0) < MIN_COLD_BYTES or place_age_days < window_days:
+        if index == 0 or rung.get("bytes", 0) < MIN_COLD_BYTES or hits.get(rung["id"], 0) >= min_hits:
             wanted[name] = HOT
-        elif hits.get(rung["id"], 0) >= min_hits:
-            wanted[name] = HOT
+        elif place_age_days < window_days:
+            wanted[name] = current.get(name, HOT)
         else:
             wanted[name] = WARM
     return wanted
 
 
-def raw_class(ready_age_days: float, raw_after_days: float, size: int) -> str:
-    """The original upload is only read again for reprocessing: archive it once processed."""
+def raw_class(ready_age_days: float, raw_after_days: float, size: int, current: str = HOT) -> str:
+    """The original upload is only read again for reprocessing: archive it once
+    processed, and keep it archived (reprocessing can read Glacier IR directly)."""
+    if current == COLD:
+        return COLD
     if size >= MIN_COLD_BYTES and ready_age_days >= raw_after_days:
         return COLD
-    return HOT
+    return current
 
 
 def count_hits(s3: Any, bucket: str, place_id: str, since: datetime) -> dict[str, int]:

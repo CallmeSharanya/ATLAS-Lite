@@ -55,6 +55,21 @@ class TieringTests(unittest.TestCase):
         wanted = ops.decide_classes(small, {}, place_age_days=40, window_days=30, min_hits=1)
         self.assertEqual(wanted["r1.sog"], ops.HOT)
 
+    def test_no_evidence_keeps_current_class(self):
+        # A recently (re)processed place must not undo earlier tiering.
+        current = {"r0.sog": ops.HOT, "r1.sog": ops.WARM, "r2.sog": ops.WARM, "r3.sog": ops.HOT}
+        wanted = ops.decide_classes(RUNGS, {}, place_age_days=0.1, window_days=30, min_hits=1, current=current)
+        self.assertEqual(wanted, current)
+
+    def test_demand_promotes_a_warm_level_back(self):
+        current = {"r0.sog": ops.HOT, "r1.sog": ops.WARM, "r2.sog": ops.WARM, "r3.sog": ops.WARM}
+        wanted = ops.decide_classes(RUNGS, {"r2": 4}, place_age_days=0.1, window_days=30, min_hits=1, current=current)
+        self.assertEqual(wanted["r2.sog"], ops.HOT)
+        self.assertEqual(wanted["r3.sog"], ops.WARM)
+
+    def test_archived_raw_scan_stays_archived(self):
+        self.assertEqual(ops.raw_class(ready_age_days=0.1, raw_after_days=1, size=48_000_000, current=ops.COLD), ops.COLD)
+
     def test_raw_upload_is_archived_after_processing(self):
         self.assertEqual(ops.raw_class(ready_age_days=2, raw_after_days=1, size=48_000_000), ops.COLD)
         self.assertEqual(ops.raw_class(ready_age_days=0.2, raw_after_days=1, size=48_000_000), ops.HOT)

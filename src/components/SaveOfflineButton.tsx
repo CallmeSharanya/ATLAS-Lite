@@ -33,16 +33,16 @@ export function SaveOfflineButton({ placeId, pkg }: { placeId: string; pkg: Plac
         type="button"
         onClick={save}
         disabled={state === "saving"}
-        className="min-h-11 rounded-full bg-white px-4 text-sm font-bold text-[#1f5c4d] shadow-lg disabled:opacity-70"
+        className="min-h-10 whitespace-nowrap rounded-full border border-gold-soft/70 bg-night/45 px-4 text-[11px] font-semibold uppercase tracking-[0.16em] text-gold-pale shadow-lg backdrop-blur-md transition-colors duration-300 hover:bg-gold-soft hover:text-night disabled:opacity-70"
       >
         {state === "saving"
           ? `Saving… ${progress.total ? Math.round((progress.done / progress.total) * 100) : 0}%`
           : state === "saved"
-            ? "Saved for offline ✓"
-            : "Save for offline"}
+            ? "Saved ✓"
+            : "Save offline"}
       </button>
       {message && (
-        <span className="max-w-60 rounded-lg bg-black/70 px-3 py-1 text-right text-xs text-white">{message}</span>
+        <span className="max-w-60 rounded-lg bg-night/80 px-3 py-1 text-right text-xs text-cream">{message}</span>
       )}
     </div>
   );
