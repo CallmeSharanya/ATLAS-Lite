@@ -31,10 +31,12 @@ export default function AdminPlacePage() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Orientation");
   const [getPivot, setGetPivot] = useState<(() => [number, number, number]) | null>(null);
   const [error, setError] = useState("");
+  const [llmEnabled, setLlmEnabled] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const data = await adminFetch<{ meta: PlaceMeta; package: PlacePackage | null }>(`/api/places/${id}/admin`);
+      const data = await adminFetch<{ meta: PlaceMeta; package: PlacePackage | null; llm: boolean }>(`/api/places/${id}/admin`);
+      setLlmEnabled(Boolean(data.llm));
       setMeta(data.meta);
       setPkg(data.package);
       setOrientation(data.meta.orientation_euler_deg ?? [0, 0, 0]);
@@ -111,10 +113,10 @@ export default function AdminPlacePage() {
             </div>
             <div className="mt-5">
               {tab === "Orientation" && <OrientationEditor placeId={id} orientation={orientation} onChange={setOrientation} />}
-              {tab === "Hotspots" && <HotspotEditor placeId={id} hotspots={hotspots} onChange={setHotspots} getPivot={getPivot} />}
+              {tab === "Hotspots" && <HotspotEditor placeId={id} hotspots={hotspots} onChange={setHotspots} getPivot={getPivot} llmEnabled={llmEnabled} />}
               {tab === "Sources" && <SourcesEditor placeId={id} sources={sources} onChange={setSources} />}
               {tab === "Narration" && (
-                <NarrationEditor placeId={id} hotspots={hotspots} sources={sources} narrations={narrations} onSaved={handleNarrationSaved} />
+                <NarrationEditor placeId={id} hotspots={hotspots} sources={sources} narrations={narrations} llmEnabled={llmEnabled} onSourcesChange={setSources} onSaved={handleNarrationSaved} />
               )}
             </div>
           </>

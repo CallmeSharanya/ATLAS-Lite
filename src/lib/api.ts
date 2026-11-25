@@ -3,6 +3,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { GeminiNotConfiguredError, GeminiRequestError } from "./gemini";
 import {
   isStorageConfigurationError,
   PlaceAuthError,
@@ -26,6 +27,12 @@ export function errorResponse(error: unknown, fallback: string) {
   }
   if (error instanceof PlaceInputError) {
     return NextResponse.json({ error: error.message }, { status: 400 });
+  }
+  if (error instanceof GeminiNotConfiguredError) {
+    return NextResponse.json({ error: error.message }, { status: 503 });
+  }
+  if (error instanceof GeminiRequestError) {
+    return NextResponse.json({ error: error.message }, { status: 502 });
   }
   console.error(error);
   if (isStorageConfigurationError(error)) {

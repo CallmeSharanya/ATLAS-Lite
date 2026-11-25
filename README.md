@@ -82,15 +82,39 @@ Viewer query parameters on `/p/<id>`:
 - `?budget=8` download time budget in seconds for the upgrade
 - `?debug=1` shows first-frame time, full-quality time, bandwidth and rung
 
-## 6. Typical run
+## 6. Source tools in the narration editor
+
+Gemini drafts the content and the admin approves it. Nothing Gemini produces
+is saved or shown to visitors until a person accepts it.
+
+| Tool | Where | What it does | Needs |
+| --- | --- | --- | --- |
+| **Suggest hotspots** | Hotspots tab | Gemini lists features worth a hotspot. Put the crosshair on each one in the scan and press Place here (a text model cannot see the 3D scan, so it cannot place them itself) | `GEMINI_API_KEY` |
+| **Draft narration** | Narration tab | Gemini writes 2 to 5 claims for the hotspot in the chosen language and proposes source links. The server opens every link and keeps only pages that exist and mention the place; the rest are dropped and their claims stay unverified. Read the claims and press Add on the links that really support them | `GEMINI_API_KEY` |
+| **Add from link** | Sources tab, and under each claim | Paste a page you have checked; the app reads its title and saves it as a source | nothing |
+| **Find sources** | Under each claim | Gemini searches Google for the claim and shows a short answer with links. Shown only to you and **never saved**: open the pages, and add the good ones with Add from link | `GEMINI_API_KEY` |
+| **Suggest labels and sources** | Below the claims | Gemini matches each claim to sources **already in your saved list** and suggests a label. Unknown source ids are dropped, so it cannot invent a citation. Nothing changes until you press Apply | `GEMINI_API_KEY` |
+
+To turn on the Gemini tools, create a key in Google AI Studio, add
+`GEMINI_API_KEY=...` to `.env.local` and restart `npm run dev`. The model is
+set by `GEMINI_MODEL` (default `gemini-3.5-flash-lite`).
+
+Good places to find sources for Indian heritage sites: the Archaeological
+Survey of India and state archaeology departments, district and state
+gazetteers, inscription volumes such as Epigraphia Carnatica (archive.org),
+INTACH, Google Scholar and Shodhganga (theses). Use Wikipedia only to find
+the original references. Record talks with priests, caretakers and locals as
+`interview` sources for oral-tradition claims.
+
+## 7. Typical run
 
 1. Scan a place with Scaniverse, export PLY, upload it at `/scan`.
 2. Run the worker. The place goes Uploaded → Processing → Ready.
-3. At `/admin/<id>`: fix the orientation, add sources, place hotspots, write
-   narration and approve it. Run the worker again to make the audio.
+3. At `/admin/<id>`: fix the orientation, place hotspots, write narration,
+   find and add sources (section 6), and approve it. Run the worker again to make the audio.
 4. Open `/p/<id>`, tap a hotspot, then "Save for offline".
 
-## 7. Acceptance tests (SPEC section 11)
+## 8. Acceptance tests (SPEC section 11)
 
 For **T5** (adaptive delivery): in Chrome DevTools on the phone (USB
 debugging), throttle to "Fast 4G" and then "Slow 3G". Load `/p/<id>` and

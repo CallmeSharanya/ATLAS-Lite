@@ -9,6 +9,7 @@
 import { NextResponse } from "next/server";
 import { checkPlaceId, errorResponse } from "@/lib/api";
 import { getPlacePackage } from "@/lib/content";
+import { geminiEnabled } from "@/lib/gemini";
 import { getPlace, PlaceNotFoundError, requireAdminToken } from "@/lib/places";
 
 export const runtime = "nodejs";
@@ -24,7 +25,7 @@ export async function GET(
     const meta = await getPlace(id);
     if (!meta) throw new PlaceNotFoundError();
     const pkg = meta.status === "ready" ? await getPlacePackage(id, false) : null;
-    return NextResponse.json({ meta, package: pkg }, { headers: { "cache-control": "no-store" } });
+    return NextResponse.json({ meta, package: pkg, llm: geminiEnabled() }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     return errorResponse(error, "Unable to load the place for editing");
   }

@@ -34,6 +34,9 @@ interface Env {
   NEARBY_RADIUS_M: number;
   DUPLICATE_RADIUS_M: number;
   MAX_UPLOAD_MB: number;
+  /** Optional: enables the LLM source tools in the admin editor. */
+  GEMINI_API_KEY: string;
+  GEMINI_MODEL: string;
 }
 
 function loadEnv(): Env {
@@ -70,6 +73,8 @@ function loadEnv(): Env {
     NEARBY_RADIUS_M: parseInt(optionalEnv("NEARBY_RADIUS_M", "75"), 10),
     DUPLICATE_RADIUS_M: parseInt(optionalEnv("DUPLICATE_RADIUS_M", "30"), 10),
     MAX_UPLOAD_MB: parseInt(optionalEnv("MAX_UPLOAD_MB", "500"), 10),
+    GEMINI_API_KEY: optionalEnv("GEMINI_API_KEY", ""),
+    GEMINI_MODEL: optionalEnv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
   };
 }
 

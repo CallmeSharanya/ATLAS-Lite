@@ -54,3 +54,13 @@
 10. **Viewer downloads rungs with `fetch`** — this measures bandwidth exactly and gives a blob URL the engine loads. It needs the S3 CORS rule in `README.md`. Audio is also played from a blob URL so it works from the offline cache without Range requests.
 
 11. **Pure logic in import-free modules** — `src/lib/geo.ts` and `src/lib/narration.ts` have no imports, so `npm test` runs them with Node's built-in TypeScript support (`--experimental-strip-types`) and no extra test dependency. This needs `allowImportingTsExtensions` in `tsconfig.json`.
+
+12. **LLM source tools suggest, a person approves** — Gemini helps find and attach sources, but never approves narration or creates a source on its own. "Suggest" may only use source ids from the saved `sources.json` (others are dropped server-side), so it cannot invent citations. SPEC section 12 rules out claim-verification models; these tools only assist the human reviewer.
+
+13. **Grounded search results are not stored** — the Gemini API terms ("Grounding with Google Search") allow grounded results, including their links and titles, to be shown only to the user who asked, together with Google's search suggestions, and not cached or stored. "Find sources" therefore returns results to the admin's screen only and shows the suggestions; the admin opens a page and adds it as their own source with "Add from link".
+
+14. **Gemini over plain fetch** — the Interactions API (`/v1beta/interactions`, `google_search` tool) is called with `fetch`, so no SDK dependency was added. The key is optional: without it the editor hides the two Gemini tools.
+
+15. **Link preview blocks internal addresses** — "Add from link" fetches admin-supplied URLs on the server, so it allows only http(s), checks that every resolved address and every redirect hop is public (no localhost, private ranges or the cloud metadata address), times out after 8 s and reads at most 512 KB.
+
+16. **Gemini drafts hotspots and narration; the admin approves** — the team chose LLM-drafted content with human approval (not fully automatic publishing), so the "Reviewed by" line stays true. Hotspot ideas are names only, because a text model cannot see the 3D scan; the admin places each one. Draft sources come from the model's own knowledge (no web search), so every proposed link is opened on the server and kept only if the page exists and mentions the place and hotspot. This catches dead and invented links, not pages that fail to support the claim — that check stays with the reviewer. Drafts never use the oral-tradition label, which needs an interview recorded by a person.
