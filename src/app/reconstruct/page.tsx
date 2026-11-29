@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import CameraCapture from "@/components/CameraCapture";
 import { Photo } from "@/components/poster/Photo";
 import { PosterFooter } from "@/components/poster/PosterFooter";
 import { PosterNav } from "@/components/poster/PosterNav";
@@ -20,7 +21,9 @@ const captures = [
 const fieldClass = "mt-2 min-h-12 w-full rounded-xl border border-cream/25 bg-black/25 px-4 text-cream focus:border-gold-soft focus-visible:outline-2 focus-visible:outline-gold-soft";
 
 export default function ReconstructPage() {
+  const fileInput = useRef<HTMLInputElement>(null);
   const [inside, setInside] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -29,7 +32,7 @@ export default function ReconstructPage() {
   const video = files.length === 1 && VIDEO_FILE.test(files[0].name);
   const photos = files.length >= 3 && files.length <= 20 && files.every((file) => PHOTO_FILE.test(file.name));
   const validFiles = video || (!inside && photos);
-  const canSubmit = validFiles && name.trim() && code && !progress;
+  const canSubmit = validFiles && name.trim() && code && !progress && !cameraActive;
 
   async function submit() {
     if (!canSubmit) return;
@@ -99,6 +102,7 @@ export default function ReconstructPage() {
                         className="peer sr-only"
                         type="radio"
                         name="capture"
+                        disabled={cameraActive}
                         checked={inside === capture.inside}
                         onChange={() => { setInside(capture.inside); setFiles([]); setMessage(""); }}
                       />
@@ -121,9 +125,10 @@ export default function ReconstructPage() {
               <div>
                 <label htmlFor="capture-files" className="block text-sm font-semibold">{inside ? "360° turn video" : "Photos or video"}</label>
                 <input
+                  ref={fileInput}
                   id="capture-files"
+                  disabled={cameraActive}
                   type="file"
-                  required
                   key={String(inside)}
                   accept={inside ? ".mp4,.m4v,.mov,.webm,video/mp4,video/quicktime,video/webm" : ".jpg,.jpeg,.png,.mp4,.m4v,.mov,.webm,image/jpeg,image/png,video/mp4,video/quicktime,video/webm"}
                   multiple={!inside}
@@ -135,6 +140,19 @@ export default function ReconstructPage() {
                   {inside ? "One MP4, MOV, M4V, or WebM video." : "3 to 20 JPG or PNG photos, or one MP4, MOV, M4V, or WebM video."}
                 </p>
               </div>
+              <CameraCapture
+                key={String(inside)}
+                videoOnly={inside}
+                photoCount={files.filter((file) => PHOTO_FILE.test(file.name)).length}
+                onActiveChange={setCameraActive}
+                onPhoto={(file) => {
+                  if (fileInput.current) fileInput.current.value = "";
+                  setFiles((current) => [...current.filter((entry) => PHOTO_FILE.test(entry.name)), file].slice(0, 20));
+                  setMessage("");
+                }}
+                onVideo={(file) => { if (fileInput.current) fileInput.current.value = ""; setFiles([file]); setMessage(""); }}
+              />
+              {validFiles && <p className="break-all text-sm text-cream/85">{video ? files[0].name + " selected." : files.length + " photos selected."}</p>}
               {files.length > 0 && !validFiles && (
                 <p role="alert" className="rounded-xl border border-terracotta/60 bg-temple/45 px-3 py-2 text-sm text-cream">
                   {inside ? "Select one fixed-position 360° video." : "Select one video or a set of 3 to 20 photos."}

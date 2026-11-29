@@ -600,13 +600,23 @@ def extract_video_frames(source: Path, image_dir: Path) -> None:
     try:
         probe = subprocess.run(ffmpeg, capture_output=True, text=True, errors="replace", timeout=20)
         duration = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", probe.stderr)
-        fps = 3.0
         if duration:
             hours, minutes, seconds = map(float, duration.groups())
             total_seconds = hours * 3600 + minutes * 60 + seconds
-            if total_seconds < 1:
-                raise ReconstructionError("Choose a video at least one second long that shows several angles.")
-            fps = 60 / total_seconds
+        else:
+            # Browser recordings can omit duration from their container header.
+            # Scan the video packet timestamps without decoding the frames.
+            timeline = subprocess.run(
+                [*ffmpeg, "-map", "0:V:0", "-c", "copy", "-f", "null", "-progress", "pipe:1", "-"],
+                capture_output=True, text=True, errors="replace", timeout=30,
+            )
+            timestamps = re.findall(r"(?m)^out_time_us=(\d+)$", timeline.stdout)
+            if timeline.returncode or not timestamps:
+                raise ReconstructionError("Could not read the recording duration. Try recording the clip again.")
+            total_seconds = int(timestamps[-1]) / 1_000_000
+        if total_seconds < 1:
+            raise ReconstructionError("Choose a video at least one second long that shows several angles.")
+        fps = 60 / total_seconds
         filters = (
             f"fps={fps:.10f},"
             "scale=w='min(1920,iw)':h='min(1920,ih)':"
