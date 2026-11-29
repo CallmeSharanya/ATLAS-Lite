@@ -16,6 +16,7 @@ type Coords = { lat: number; lng: number };
 
 export default function Home() {
   const [state, setState] = useState<SearchState>("idle");
+  const [savedPlaces, setSavedPlaces] = useState<PlaceSummary[]>([]);
   const [places, setPlaces] = useState<PlaceSummary[]>([]);
   const [message, setMessage] = useState("");
   const [coords, setCoords] = useState<Coords | null>(null);
@@ -81,12 +82,24 @@ export default function Home() {
     );
   }
 
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/places?saved=1", { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (response.ok && !controller.signal.aborted) {
+          const saved = await response.json();
+          if (!controller.signal.aborted) setSavedPlaces(saved);
+        }
+      }).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+
   async function browsePlaces() {
     setAction("browse");
     setState("locating");
     setMessage("");
     try {
-      const response = await fetch("/api/places");
+      const response = await fetch("/api/places", { cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not load places.");
       setPlaces(data);
@@ -291,9 +304,9 @@ export default function Home() {
           </div>
         )}
 
-        {(state === "nearby" || state === "preparing" || state === "browse") && (
+        {(state === "nearby" || state === "preparing" || state === "browse" || (state === "idle" && savedPlaces.length > 0)) && (
           <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {(state === "browse" ? places : places.slice(0, 3)).map((place, index) => (
+            {(state === "idle" ? savedPlaces : state === "browse" ? places : places.slice(0, 3)).map((place, index) => (
               <PlaceCard key={place.id} place={place} index={index} />
             ))}
           </div>

@@ -33,13 +33,17 @@ function errorResponse(error: unknown) {
   return NextResponse.json({ error: "Unable to process the places request" }, { status: 500 });
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const places = await listPlaces();
+    const savedOnly = new URL(request.url).searchParams.get("saved") === "1";
+    const places = await listPlaces({ includeUnlisted: true });
+    const visible = places.filter((place) => {
+      if (place.object_reconstruction || savedOnly || place.listed_at === null) return Boolean(place.listed_at) && place.status === "ready";
+      return !["awaiting_upload", "awaiting_images"].includes(place.status);
+    });
+    visible.sort((a, b) => (b.listed_at ?? "").localeCompare(a.listed_at ?? ""));
     return NextResponse.json(
-      places
-        .filter((place) => !["awaiting_upload", "awaiting_images"].includes(place.status))
-        .map(publicPlace)
+      visible.map(publicPlace)
     );
   } catch (error) {
     return errorResponse(error);

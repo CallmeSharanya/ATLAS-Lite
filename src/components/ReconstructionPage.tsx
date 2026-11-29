@@ -8,6 +8,7 @@ import { PosterFooter } from "@/components/poster/PosterFooter";
 import { PosterNav } from "@/components/poster/PosterNav";
 import { PHOTOS } from "@/components/poster/photos";
 import ReconstructionViewer from "@/components/ReconstructionViewer";
+import StoryExperience from "@/components/StoryExperience";
 import RefineModel from "@/components/RefineModel";
 import PanoramaViewer from "@/components/PanoramaViewer";
 import type { ReconstructionSide } from "@/lib/refinements";
@@ -21,6 +22,7 @@ type Place = {
   source_type?: "ply" | "images" | "video";
   failure_hint?: string;
   ready_at?: string;
+  listed_at?: string | null;
   pending_side?: ReconstructionSide;
   rebuilding?: boolean;
   refinements?: { side: ReconstructionSide; count: number }[];
@@ -41,6 +43,8 @@ export default function PlaceStatusPage() {
   const [viewer, setViewer] = useState<{ sceneId: string; revision?: string; url: string; downloadUrl?: string; horizontal_coverage?: number; initial_yaw?: number; quality?: "dense" | "sparse" | "silhouette"; kind: "splat" | "pointcloud" | "mesh" | "panorama"; orientation_euler_deg: [number, number, number] } | null>(null);
 
   const currentViewer = viewer?.sceneId === id ? viewer : null;
+  const [listingBusy, setListingBusy] = useState(false);
+  const [listingError, setListingError] = useState("");
   const [side, setSide] = useState<ReconstructionSide | null>(null);
   const [viewerError, setViewerError] = useState("");
   const [viewerAttempt, setViewerAttempt] = useState(0);
@@ -91,6 +95,25 @@ export default function PlaceStatusPage() {
   const reconstruction = place?.source_type === "images" || place?.source_type === "video";
   const insideMode = place?.capture_mode === "inside";
   const uploadPage = reconstruction ? "/reconstruct" : "/scan";
+
+  async function updateListing(code: string, listed: boolean) {
+    setListingBusy(true);
+    setListingError("");
+    try {
+      const response = await fetch("/api/places/" + encodeURIComponent(id) + "/listing", {
+        method: "PUT",
+        headers: { "content-type": "application/json", "x-upload-code": code },
+        body: JSON.stringify({ listed }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not update the listing.");
+      setPlace((current) => current && { ...current, listed_at: data.listed_at ?? undefined });
+    } catch (reason) {
+      setListingError(reason instanceof Error ? reason.message : "Could not update the listing.");
+    } finally {
+      setListingBusy(false);
+    }
+  }
 
   const showResult = status === "ready" || pendingUpdate;
   const needsPanorama = insideMode && currentViewer && currentViewer.kind !== "panorama";
@@ -155,10 +178,41 @@ export default function PlaceStatusPage() {
                   {viewerError && <div role="alert" className={notice}>{viewerError}<button className="ml-3 font-semibold text-gold-pale underline" onClick={() => { setViewerError(""); setViewerAttempt((attempt) => attempt + 1); }}>Retry viewer</button></div>}
                   {needsPanorama ? (
                     <p className={notice}>{pendingUpdate ? "Preparing the panorama from the original video." : "This upload was processed as a 3D mesh. Rebuild it from the original video to generate the panorama."}</p>
+                  ) : currentViewer?.kind === "mesh" || currentViewer?.kind === "panorama" ? (
+                    <StoryExperience key={id + ":" + currentViewer.kind} id={id} view={currentViewer.kind}>
+                      {(stories) => (
+                        <div className="h-[min(64vh,620px)] min-h-[340px] overflow-hidden rounded-2xl border border-cream/20">
+                          {currentViewer.kind === "panorama"
+                            ? <PanoramaViewer url={currentViewer.url} initialYaw={currentViewer.initial_yaw} stories={stories} />
+                            : <ReconstructionViewer url={currentViewer.url} kind="mesh" viewSide={side} orientation_euler_deg={currentViewer.orientation_euler_deg} stories={stories} />}
+                        </div>
+                      )}
+                    </StoryExperience>
                   ) : (
-                    <div className="h-[min(64vh,620px)] min-h-[340px] overflow-hidden rounded-2xl border border-cream/20 shadow-[0_24px_60px_rgba(0,0,0,0.45)]">
-                      {currentViewer ? currentViewer.kind === "panorama" ? <PanoramaViewer url={currentViewer.url} initialYaw={currentViewer.initial_yaw} /> : currentViewer.kind === "pointcloud" ? <PointCloudViewer url={currentViewer.url} /> : <ReconstructionViewer url={currentViewer.url} kind={currentViewer.kind} viewSide={side} orientation_euler_deg={currentViewer.orientation_euler_deg} /> : <div className="grid h-full place-items-center bg-night text-cream">Loading viewer...</div>}
+                    <div className="h-[min(64vh,620px)] min-h-[340px] overflow-hidden rounded-2xl border border-cream/20">
+                      {currentViewer?.kind === "pointcloud" ? <PointCloudViewer url={currentViewer.url} /> : currentViewer?.kind === "splat" ? <ReconstructionViewer url={currentViewer.url} kind="splat" viewSide={side} orientation_euler_deg={currentViewer.orientation_euler_deg} /> : <div className="grid h-full place-items-center bg-night text-cream">Loading viewer...</div>}
                     </div>
+                  )}
+                  {reconstruction && status === "ready" && currentViewer && !needsPanorama && (
+                    <details className="rounded-2xl border border-cream/20 bg-night/85 p-5 text-cream">
+                      <summary className="cursor-pointer font-semibold text-gold-pale">{place.listed_at ? "Saved to Places to Explore" : "Save to Places to Explore"}</summary>
+                      {place.listed_at && <Link href="/#places" className="mt-3 inline-block text-sm text-gold-pale underline">View Places to Explore</Link>}
+                      <p className="my-3 text-sm text-cream/85">{place.listed_at
+                        ? "You can remove this result from Places to Explore. People who already have the link can still open it."
+                        : "Saving here shows this result and any published stories in the public gallery. Only list content you have permission to share."}</p>
+                      <form onSubmit={(event) => {
+                        event.preventDefault();
+                        if (!listingBusy) void updateListing(String(new FormData(event.currentTarget).get("code") ?? ""), !place.listed_at);
+                      }} className="flex flex-wrap items-end gap-3">
+                        <label className="text-sm font-semibold">Upload code
+                          <input name="code" type="password" required className="mt-1 block min-h-11 max-w-full rounded-lg border border-cream/25 bg-black/25 px-3" />
+                        </label>
+                        <button type="submit" disabled={listingBusy} className={place.listed_at ? "btn-ghost" : "btn-gold"}>
+                          {listingBusy ? "Saving..." : place.listed_at ? "Remove from Places to Explore" : "Save to Places to Explore"}
+                        </button>
+                      </form>
+                      {listingError && <p role="alert" className="mt-3 text-sm text-cream">{listingError}</p>}
+                    </details>
                   )}
                   {reconstruction && place.status === "ready" && currentViewer && (!insideMode || currentViewer.kind !== "panorama") && <RefineModel id={id} side={side} onSide={setSide} previous={place.refinements ?? []} onQueued={loadPlace} rebuildOnly={insideMode} canConvertToPanorama={place.source_type === "video" && !insideMode} />}
                 </section>

@@ -144,3 +144,19 @@ and compare `firstFrameMs`.
 
 For **T7** (offline): use the production build or the deployed site, open a
 place, tap "Save for offline", turn on airplane mode and reload.
+
+## Stories on generated models and panoramas
+
+Open a finished Object or Inside view result and select **Add a story**.
+Pick a spot, choose a claim label, and type the story or record up to one
+minute. A documented label requires a public source link. The label is
+chosen by the contributor. Publishing uses the existing upload code.
+Anyone with the result link can open a story and listen. Typed stories
+use the browser's read-aloud feature where available.
+
+The app stores story JSON and voice recordings under
+`places/<id>/content/stories/` in the existing S3 bucket. The web app
+uses `s3:ListBucket` on the bucket and `s3:GetObject` and
+`s3:PutObject` on these objects. The browser sends requests to the app,
+so this feature requires no additional S3 CORS rule or public bucket
+access. Microphone recording needs HTTPS or localhost.

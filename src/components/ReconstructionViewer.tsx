@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createMeshPicker } from "./meshStoryPicker";
+import type { StoryControls } from "@/lib/stories";
 import type { ReconstructionSide } from "@/lib/refinements";
 
 const sideDirections: Record<ReconstructionSide, [number, number, number]> = {
@@ -22,6 +24,7 @@ export type SplatViewerProps = {
   /** Rotation applied to the splat entity, in degrees. */
   orientation_euler_deg?: [number, number, number];
   className?: string;
+  stories?: StoryControls;
 };
 
 function fileNameFromUrl(url: string): string {
@@ -45,7 +48,11 @@ export default function SplatViewer({
   viewSide,
   orientation_euler_deg = ZERO_ORIENTATION,
   className,
+  stories,
 }: SplatViewerProps) {
+  const storyRef = useRef(stories);
+  storyRef.current = stories;
+  const markers = useRef(new Map<string, HTMLButtonElement>());
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const selectSide = useRef<((side: ReconstructionSide) => void) | null>(null);
   const [loadMs, setLoadMs] = useState<number | null>(null);
@@ -62,6 +69,7 @@ export default function SplatViewer({
     let disposed = false;
     let app: import("playcanvas").Application | null = null;
     let asset: import("playcanvas").Asset | null = null;
+    let cleanupPicking: (() => void) | undefined;
     let resizeObserver: ResizeObserver | null = null;
 
     async function start() {
@@ -125,9 +133,11 @@ export default function SplatViewer({
             | { aabb?: import("playcanvas").BoundingBox }
             | undefined;
           let aabb = resource?.aabb;
+          const instances: import("playcanvas").MeshInstance[] = [];
           if (kind === "mesh") {
             for (const render of entity.findComponents("render") as import("playcanvas").RenderComponent[]) {
               for (const instance of render.meshInstances) {
+                instances.push(instance);
                 if (aabb) aabb.add(instance.aabb);
                 else aabb = instance.aabb.clone();
                 if (instance.material instanceof pc.StandardMaterial) {
@@ -183,6 +193,47 @@ export default function SplatViewer({
             const position = new pc.Vec3(...sideDirections[side]).normalize().mulScalar(distance).add(worldCenter);
             controls?.reset(worldCenter, position);
           };
+          if (kind === "mesh" && camera.camera) {
+            const lens = camera.camera;
+            let pick: ReturnType<typeof createMeshPicker> | undefined;
+            let start: [number, number] | undefined;
+            const down = (event: PointerEvent) => { start = [event.clientX, event.clientY]; };
+            const up = (event: PointerEvent) => {
+              const previous = start;
+              start = undefined;
+              if (!storyRef.current?.placing || !previous || Math.hypot(event.clientX - previous[0], event.clientY - previous[1]) > 5) return;
+              const rect = canvas.getBoundingClientRect();
+              const origin = camera.getPosition();
+              const ray = lens.screenToWorld(event.clientX - rect.left, event.clientY - rect.top, lens.farClip).sub(origin).normalize();
+              pick ??= createMeshPicker(pc, instances);
+              const point = pick(origin, ray);
+              if (point) storyRef.current.onPlace(point);
+            };
+            const position = new pc.Vec3();
+            const screen = new pc.Vec3();
+            const viewPoint = new pc.Vec3();
+            const update = () => {
+              for (const pin of storyRef.current?.pins ?? []) {
+                const marker = markers.current.get(pin.id);
+                if (!marker) continue;
+                position.set(...pin.position);
+                lens.worldToScreen(position, screen);
+                lens.viewMatrix.transformPoint(position, viewPoint);
+                const visible = viewPoint.z < 0 && screen.x >= 0 && screen.x <= canvas.clientWidth && screen.y >= 0 && screen.y <= canvas.clientHeight;
+                marker.hidden = !visible;
+                marker.style.left = screen.x + "px";
+                marker.style.top = screen.y + "px";
+              }
+            };
+            canvas.addEventListener("pointerdown", down);
+            canvas.addEventListener("pointerup", up);
+            currentApp.on("update", update);
+            cleanupPicking = () => {
+              canvas.removeEventListener("pointerdown", down);
+              canvas.removeEventListener("pointerup", up);
+              currentApp.off("update", update);
+            };
+          }
           setLoadMs(performance.now() - started);
           setLoading(false);
         });
@@ -210,6 +261,7 @@ export default function SplatViewer({
     return () => {
       disposed = true;
       resizeObserver?.disconnect();
+      cleanupPicking?.();
       selectSide.current = null;
       try {
         asset?.unload();
@@ -225,7 +277,8 @@ export default function SplatViewer({
 
   return (
     <div className={`relative h-full w-full overflow-hidden bg-slate-900 ${className ?? ""}`}>
-      <canvas ref={canvasRef} className="block h-full w-full touch-none" />
+      <canvas ref={canvasRef} className={`block h-full w-full touch-none ${stories?.placing ? "cursor-crosshair" : ""}`} />
+      {stories?.pins.map((pin) => <button key={pin.id} hidden ref={(node) => { if (node) markers.current.set(pin.id, node); else markers.current.delete(pin.id); }} type="button" aria-label={pin.title} title={pin.title} onClick={() => stories.onOpen(pin.id)} className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-gold-soft p-2 text-xs font-bold text-night shadow">♪</button>)}
 
       <div className="pointer-events-none absolute left-3 top-3 rounded-lg bg-black/60 px-3 py-2 text-sm text-white shadow-lg">
         {loading && loadMs === null && !error ? (

@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import type { StoryControls, StoryPoint } from "@/lib/stories";
+
 const vertexSource = `
 attribute vec2 position;
 varying vec2 screen;
@@ -27,7 +29,12 @@ void main() {
   gl_FragColor = texture2D(panorama, uv);
 }`;
 
-export default function PanoramaViewer({ url, initialYaw = 0 }: { url: string; initialYaw?: number }) {
+export default function PanoramaViewer({ url, initialYaw = 0, stories }: { url: string; initialYaw?: number; stories?: StoryControls }) {
+  const storyRef = useRef(stories);
+  storyRef.current = stories;
+  const markers = useRef(new Map<string, HTMLButtonElement>());
+  const refresh = useRef<() => void>(null);
+  useEffect(() => { refresh.current?.(); }, [stories?.pins]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [message, setMessage] = useState("Loading 360° view…");
 
@@ -54,7 +61,7 @@ export default function PanoramaViewer({ url, initialYaw = 0 }: { url: string; i
     let loaded = false;
     let yaw = initialYaw;
     let pitch = 0;
-    let pointer: { id: number; x: number; y: number } | null = null;
+    let pointer: { id: number; x: number; y: number; distance: number } | null = null;
     const input = new Image();
     input.crossOrigin = "anonymous";
 
@@ -67,6 +74,15 @@ export default function PanoramaViewer({ url, initialYaw = 0 }: { url: string; i
       if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) throw new Error("Could not initialize the 360° viewer.");
       return shader;
     }
+
+    function basis(): [StoryPoint, StoryPoint, StoryPoint] {
+      return [
+        [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)],
+        [Math.cos(yaw), 0, -Math.sin(yaw)],
+        [-Math.sin(yaw) * Math.sin(pitch), Math.cos(pitch), -Math.cos(yaw) * Math.sin(pitch)],
+      ];
+    }
+    const dot = (a: StoryPoint, b: StoryPoint) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 
     function draw() {
       if (!loaded || disposed) return;
@@ -82,6 +98,17 @@ export default function PanoramaViewer({ url, initialYaw = 0 }: { url: string; i
       context.uniform1f(context.getUniformLocation(program!, "yaw"), yaw);
       context.uniform1f(context.getUniformLocation(program!, "pitch"), pitch);
       context.drawArrays(context.TRIANGLE_STRIP, 0, 4);
+      const [forward, right, up] = basis();
+      for (const pin of storyRef.current?.pins ?? []) {
+        const marker = markers.current.get(pin.id);
+        if (!marker) continue;
+        const depth = dot(pin.position, forward);
+        const x = dot(pin.position, right) / (depth * 0.65 * width / height);
+        const y = dot(pin.position, up) / (depth * 0.65);
+        marker.hidden = depth <= 0 || Math.abs(x) > 1 || Math.abs(y) > 1;
+        marker.style.left = (x + 1) * 50 + "%";
+        marker.style.top = (1 - y) * 50 + "%";
+      }
     }
 
     function rotate(deltaYaw: number, deltaPitch: number) {
@@ -93,17 +120,40 @@ export default function PanoramaViewer({ url, initialYaw = 0 }: { url: string; i
       if (pointer || event.button !== 0) return;
       surface.focus({ preventScroll: true });
       surface.setPointerCapture(event.pointerId);
-      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, distance: 0 };
     }
     function move(event: PointerEvent) {
       if (pointer?.id !== event.pointerId) return;
-      rotate((pointer.x - event.clientX) * 0.007, (event.clientY - pointer.y) * 0.007);
-      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      const x = event.clientX - pointer.x;
+      const y = event.clientY - pointer.y;
+      pointer.distance += Math.hypot(x, y);
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+      if (!storyRef.current?.placing) rotate(-x * 0.007, y * 0.007);
     }
     function stop(event: PointerEvent) {
-      if (pointer?.id === event.pointerId) pointer = null;
+      if (pointer?.id !== event.pointerId) return;
+      const distance = pointer.distance;
+      pointer = null;
+      if (event.type !== "pointerup" || distance > 5 || !loaded || !storyRef.current?.placing) return;
+      pick(event.clientX, event.clientY);
+    }
+    function pick(clientX: number, clientY: number) {
+      const rect = surface.getBoundingClientRect();
+      const x = (2 * (clientX - rect.left) / rect.width - 1) * 0.65 * rect.width / rect.height;
+      const y = (1 - 2 * (clientY - rect.top) / rect.height) * 0.65;
+      const [forward, right, up] = basis();
+      const ray = forward.map((value, index) => value + x * right[index] + y * up[index]) as StoryPoint;
+      const length = Math.hypot(...ray);
+      storyRef.current?.onPlace([ray[0] / length, ray[1] / length, ray[2] / length]);
     }
     function key(event: KeyboardEvent) {
+      if (loaded && storyRef.current?.placing && event.key === "Enter") {
+        event.preventDefault();
+        const rect = surface.getBoundingClientRect();
+        pick(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return;
+      }
       const directions: Record<string, [number, number]> = {
         ArrowLeft: [-0.12, 0], ArrowRight: [0.12, 0], ArrowUp: [0, 0.12], ArrowDown: [0, -0.12],
       };
@@ -113,6 +163,7 @@ export default function PanoramaViewer({ url, initialYaw = 0 }: { url: string; i
       rotate(...direction);
     }
 
+    refresh.current = draw;
     const resize = new ResizeObserver(draw);
     try {
       if (!program || !buffer || !texture) throw new Error("Could not initialize the 360° viewer.");
@@ -155,6 +206,7 @@ export default function PanoramaViewer({ url, initialYaw = 0 }: { url: string; i
 
     return () => {
       disposed = true;
+      refresh.current = null;
       input.onload = input.onerror = null;
       resize.disconnect();
       surface.removeEventListener("pointerdown", down);
@@ -172,7 +224,8 @@ export default function PanoramaViewer({ url, initialYaw = 0 }: { url: string; i
 
   return (
     <div className="relative h-full w-full bg-[#2d2d2a]">
-      <canvas ref={canvasRef} className="block h-full w-full cursor-grab touch-none active:cursor-grabbing" tabIndex={0} aria-label="360 degree view. Drag or use the arrow keys to look around." />
+      <canvas ref={canvasRef} className={`block h-full w-full touch-none ${stories?.placing ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"}`} tabIndex={0} aria-label="360 degree view. Drag or use the arrow keys to look around." />
+      {!fallback && stories?.pins.map((pin) => <button key={pin.id} hidden ref={(node) => { if (node) markers.current.set(pin.id, node); else markers.current.delete(pin.id); }} type="button" aria-label={pin.title} title={pin.title} onClick={() => stories.onOpen(pin.id)} className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-gold-soft p-2 text-xs font-bold text-night shadow">&#9834;</button>)}
       {fallback && <img src={url} alt="Stitched panorama" className="absolute inset-0 h-full w-full object-contain" onError={() => setMessage("Could not load the panorama image.")} />}
       {message && <p role="status" className="absolute left-3 top-3 rounded bg-black/70 p-2 text-sm text-white">{message}</p>}
     </div>

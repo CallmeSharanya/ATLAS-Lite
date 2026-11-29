@@ -27,6 +27,7 @@ export async function GET(
       source_type: place.source_type,
       capture_mode: place.capture_mode,
       ready_at: place.ready_at,
+      listed_at: place.listed_at,
       refinements: place.refinements?.map(({ side, count }) => ({ side, count })),
       rebuilding: place.pending_refinement?.count === 0,
       pending_side: place.pending_refinement?.side,

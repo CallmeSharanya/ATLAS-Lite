@@ -44,6 +44,7 @@ export type PlaceMeta = {
   source_type?: "ply" | "images" | "video";
   image_count?: number;
   object_reconstruction?: boolean;
+  listed_at?: string | null;
   failure_hint?: string;
   refinements?: Refinement[];
   pending_refinement?: Refinement | { id: string; count: 0; side?: never; restore_object_mode?: boolean } | null;
@@ -68,7 +69,7 @@ export function invalidatePlacesCache(): void {
 
 export async function listPlaces({ includeUnlisted = false } = {}): Promise<PlaceMeta[]> {
   if (cache && cache.expiresAt > Date.now()) {
-    return includeUnlisted ? cache.places : cache.places.filter((place) => !place.object_reconstruction);
+    return includeUnlisted ? cache.places : cache.places.filter((place) => !place.object_reconstruction && place.listed_at !== null);
   }
 
   const prefixes = await listPrefixes("places/");
@@ -79,7 +80,7 @@ export async function listPlaces({ includeUnlisted = false } = {}): Promise<Plac
   ).filter((place): place is PlaceMeta => place !== null);
 
   cache = { places, expiresAt: Date.now() + 30_000 };
-  return includeUnlisted ? places : places.filter((place) => !place.object_reconstruction);
+  return includeUnlisted ? places : places.filter((place) => !place.object_reconstruction && place.listed_at !== null);
 }
 
 export async function getPlace(id: string): Promise<PlaceMeta | null> {
