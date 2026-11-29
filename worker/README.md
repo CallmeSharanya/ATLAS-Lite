@@ -109,6 +109,15 @@ Existing photo jobs keep using their uploaded photos. To reprocess a specific
 old photo or video job, set its status to `uploaded`, preserving the rest of its metadata
 and the original upload, and run the worker once.
 
+## Inside views
+
+Choose **Inside view** on `/reconstruct` and upload a video filmed while
+turning slowly from one spot. Finish facing the starting direction for a
+complete horizontal sweep. The worker stitches overlapping frames onto a
+sphere, and the viewer lets you turn from the original filming position.
+Missing directions remain blank. To convert an older walkthrough, open its
+model page and rebuild it with the existing video.
+
 ## Adding views to a model
 
 Open a finished photo or video model, choose a side, and upload one to five

@@ -5,6 +5,8 @@ import { PrimaryButton, StatusNotice } from "@/components/AtlasShell";
 import { reconstructionSides, type ReconstructionSide } from "@/lib/refinements";
 
 type Props = {
+  rebuildOnly?: boolean;
+  canConvertToPanorama?: boolean;
   id: string;
   side: ReconstructionSide | null;
   onSide: (side: ReconstructionSide) => void;
@@ -12,7 +14,7 @@ type Props = {
   previous: { side: ReconstructionSide; count: number }[];
 };
 
-export default function RefineModel({ id, side, onSide, onQueued, previous }: Props) {
+export default function RefineModel({ id, side, onSide, onQueued, previous, rebuildOnly = false, canConvertToPanorama = false }: Props) {
   const [files, setFiles] = useState<File[]>([]);
   const [code, setCode] = useState("");
   const [progress, setProgress] = useState("");
@@ -21,15 +23,15 @@ export default function RefineModel({ id, side, onSide, onQueued, previous }: Pr
   const limit = Math.min(remaining, 5);
   const valid = files.length > 0 && files.length <= limit && files.every((file) => /\.(jpe?g|png)$/i.test(file.name));
 
-  async function rebuild() {
+  async function rebuild(convertToPanorama = false) {
     if (!code || progress) return;
     setError("");
-    setProgress("Queuing rebuild");
+    setProgress(convertToPanorama ? "Queuing 360-degree view" : "Queuing rebuild");
     try {
       const response = await fetch("/api/places/" + id + "/refine", {
         method: "PATCH",
         headers: { "content-type": "application/json", "x-upload-code": code },
-        body: JSON.stringify({ rebuild: true }),
+        body: JSON.stringify({ rebuild: true, ...(convertToPanorama ? { capture_mode: "inside" } : {}) }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not rebuild this model.");
@@ -81,9 +83,10 @@ export default function RefineModel({ id, side, onSide, onQueued, previous }: Pr
 
   return (
     <form className="mt-6 border-t border-[#dce4dc] pt-5" onSubmit={submit}>
-      <h2 className="text-lg font-bold text-[#18382d]">Add photos to a side</h2>
+      <h2 className="text-lg font-bold text-[#18382d]">{rebuildOnly ? "Rebuild this 360° view" : "Add photos to a side"}</h2>
       <fieldset disabled={Boolean(progress)} className="mt-3 space-y-4">
-        <legend className="text-sm text-[#5f7167]">Choose the side you want to improve.</legend>
+        {!rebuildOnly && <legend className="text-sm text-[#5f7167]">Choose the side you want to improve.</legend>}
+        {!rebuildOnly && <>
         <div className="flex flex-wrap gap-2">
           {reconstructionSides.map((option) => {
             const count = previous.filter((batch) => batch.side === option).reduce((total, batch) => total + batch.count, 0);
@@ -98,11 +101,13 @@ export default function RefineModel({ id, side, onSide, onQueued, previous }: Pr
           {files.length > 0 && !valid && <StatusNotice>Choose up to {limit} JPG or PNG photos.</StatusNotice>}
         </>}
         {limit === 0 && <p className="text-sm">This model has reached its 30 additional photo limit.</p>}
+        </>}
         <label className="block text-sm font-bold">Upload code
           <input required className="ml-3 rounded-lg border border-[#9fb8a6] px-3 py-2 font-normal" type="password" value={code} onChange={(event) => setCode(event.target.value)} />
         </label>
-        {side && limit > 0 && <PrimaryButton type="submit" disabled={!valid || !code}>{progress || "Update model"}</PrimaryButton>}
+        {!rebuildOnly && side && limit > 0 && <PrimaryButton type="submit" disabled={!valid || !code}>{progress || "Update model"}</PrimaryButton>}
         <button type="button" onClick={() => void rebuild()} disabled={!code || Boolean(progress)} className="block text-sm font-bold text-[#1f5c4d] underline disabled:opacity-50">{progress === "Queuing rebuild" ? progress : "Rebuild with existing photos or video"}</button>
+        {canConvertToPanorama && <button type="button" onClick={() => void rebuild(true)} disabled={!code || Boolean(progress)} className="block text-sm font-bold text-[#1f5c4d] underline disabled:opacity-50">{progress === "Queuing 360-degree view" ? progress : "Create a 360-degree view from this video"}</button>}
         {error && <StatusNotice>{error}</StatusNotice>}
       </fieldset>
       <p className="sr-only" role="status">{progress}</p>

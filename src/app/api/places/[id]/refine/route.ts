@@ -20,6 +20,7 @@ async function handle(request: Request, id: string, complete: boolean) {
     if (!/^[a-f0-9]{8,32}$/.test(id)) return NextResponse.json({ error: "Model not found." }, { status: 404 });
     const body = await request.json();
     const rebuild = complete && body?.rebuild === true;
+    const convertToPanorama = rebuild && body?.capture_mode === "inside";
     const side = body?.side;
     const count = body?.count;
     if (!rebuild && (!reconstructionSides.includes(side) || !Number.isInteger(count) || count < 1 || count > 5)) {
@@ -30,6 +31,12 @@ async function handle(request: Request, id: string, complete: boolean) {
     const record = await getJsonWithEtag<PlaceMeta>(key);
     if (!record) return NextResponse.json({ error: "Model not found." }, { status: 404 });
     const place = record.value;
+    if (convertToPanorama && place.source_type !== "video") {
+      throw new PlaceInputError("A 360-degree view requires an original video.");
+    }
+    if (place.capture_mode === "inside" && !rebuild) {
+      throw new PlaceInputError("Inside views are rebuilt from the original video.");
+    }
     const previous = place.refinements ?? [];
     if (complete && !rebuild && typeof body.batchId === "string" && [...previous, place.pending_refinement].some((batch) => batch?.id === body.batchId)) {
       return NextResponse.json({ queued: true });
@@ -55,7 +62,7 @@ async function handle(request: Request, id: string, complete: boolean) {
 
     let pending: NonNullable<PlaceMeta["pending_refinement"]>;
     if (rebuild) {
-      pending = { id: randomUUID(), count: 0 };
+      pending = { id: randomUUID(), count: 0, restore_object_mode: convertToPanorama && place.capture_mode !== "inside" };
     } else {
       if (typeof body.batchId !== "string" || !/^[a-f0-9-]{36}$/.test(body.batchId)) {
         throw new PlaceInputError("Invalid photo batch.");
@@ -70,7 +77,8 @@ async function handle(request: Request, id: string, complete: boolean) {
     if (!record.etag) throw new Error("Model metadata has no ETag");
     await putJson(key, {
       ...place,
-      status: "uploaded",
+      capture_mode: convertToPanorama ? "inside" : place.capture_mode,
+      status: convertToPanorama || place.capture_mode === "inside" ? "panorama_queued" : "uploaded",
       pending_refinement: pending,
       refinement_error: null,
       uploaded_at: new Date().toISOString(),

@@ -11,7 +11,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const place = await getPlace(id);
     if (!place) throw new PlaceNotFoundError();
     const video = place.source_type === "video";
-    if ((video || place.source_type === "images") && ["uploaded", "processing", "ready"].includes(place.status)) {
+    if ((video || place.source_type === "images") && ["uploaded", "processing", "panorama_queued", "panorama_processing", "ready"].includes(place.status)) {
       return NextResponse.json({ id });
     }
     if (place.status !== "awaiting_images") throw new PlaceStateError("This reconstruction is no longer waiting for files");
@@ -26,7 +26,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if (!image?.contentLength) throw new PlaceInputError(`Image ${index + 1} is missing`);
       }
     }
-    await savePlace({ ...place, status: "uploaded", uploaded_at: new Date().toISOString() });
+    await savePlace({ ...place, status: place.capture_mode === "inside" ? "panorama_queued" : "uploaded", uploaded_at: new Date().toISOString() });
     return NextResponse.json({ id });
   } catch (error) {
     if (error instanceof PlaceAuthError) return NextResponse.json({ error: error.message }, { status: 401 });

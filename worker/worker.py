@@ -136,7 +136,10 @@ class Worker:
             except Exception as error:
                 message = str(error).strip().replace("\n", " ")[:500] or "Unknown worker error"
                 logger.error("place=%s step=failed error=%s", place_id, message)
-                if meta.get("pending_refinement"):
+                pending = meta.get("pending_refinement")
+                if pending:
+                    if pending.get("restore_object_mode"):
+                        meta = {**meta, "capture_mode": None}
                     hint = message if isinstance(error, ReconstructionError) else "Could not update this side. Try uploading again."
                     self.update_status(
                         place_id, meta, "ready", pending_refinement=None, refinement_error=hint,
@@ -154,9 +157,9 @@ class Worker:
 
     def should_process(self, meta: dict[str, Any]) -> bool:
         status = meta.get("status")
-        if status == "uploaded":
+        if status in {"uploaded", "panorama_queued"}:
             return True
-        if status != "processing":
+        if status not in {"processing", "panorama_processing"}:
             return False
         started = parse_timestamp(meta.get("started_at"))
         return started is not None and started < datetime.now(timezone.utc) - timedelta(minutes=30)
@@ -165,7 +168,7 @@ class Worker:
         meta = self.update_status(
             place_id,
             meta,
-            "processing",
+            "panorama_processing" if meta.get("capture_mode") == "inside" else "processing",
             started_at=utc_now(),
             worker_id=self.worker_id,
             error=None,
@@ -232,6 +235,10 @@ class Worker:
         else:
             self.prepare_photos(place_id, meta, image_dir)
 
+        if meta.get("capture_mode") == "inside":
+            self.process_panorama(place_id, meta, image_dir, root)
+            return
+
         previous = meta.get("refinements") or []
         pending = meta.get("pending_refinement")
         batches = [*previous, pending] if pending and pending["count"] else previous
@@ -274,6 +281,31 @@ class Worker:
             manifest_file=manifest_name, refinements=batches, pending_refinement=None, refinement_error=None,
         )
         logger.info("place=%s step=ready kind=mesh", place_id)
+
+    def process_panorama(self, place_id: str, meta: dict[str, Any], image_dir: Path, root: Path) -> None:
+        from panorama import PanoramaError, stitch_panorama
+
+        pending = meta.get("pending_refinement")
+        suffix = f"-{pending['id']}" if pending else ""
+        panorama = root / f"panorama{suffix}.jpg"
+        try:
+            coverage = stitch_panorama(sorted(image_dir.glob("*.jpg")), panorama)
+        except PanoramaError as error:
+            raise ReconstructionError(str(error)) from error
+        self.s3.upload_file(
+            str(panorama), self.config.bucket, f"places/{place_id}/pkg/{panorama.name}",
+            ExtraArgs={"ContentType": "image/jpeg"},
+        )
+        manifest = f"manifest{suffix}.json"
+        self.put_json(f"places/{place_id}/pkg/{manifest}", {
+            "schema": 1, "place_id": place_id, "kind": "panorama", "file": panorama.name,
+            **coverage, "built_at": utc_now(),
+        })
+        self.update_status(
+            place_id, meta, "ready", ready_at=utc_now(), error=None, manifest_file=manifest,
+            pending_refinement=None, refinement_error=None,
+        )
+        logger.info("place=%s step=ready kind=panorama coverage=%s", place_id, coverage["horizontal_coverage"])
 
     def prepare_photos(
         self, place_id: str, meta: dict[str, Any], image_dir: Path

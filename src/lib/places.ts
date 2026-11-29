@@ -16,6 +16,8 @@ export type PlaceStatus =
   | "awaiting_upload"
   | "awaiting_images"
   | "uploaded"
+  | "panorama_queued"
+  | "panorama_processing"
   | "processing"
   | "ready"
   | "failed";
@@ -34,12 +36,13 @@ export type PlaceMeta = {
   raw_bytes?: number;
   orientation_euler_deg?: [number, number, number];
   error?: string | null;
+  capture_mode?: "inside";
   source_type?: "ply" | "images" | "video";
   image_count?: number;
   object_reconstruction?: boolean;
   failure_hint?: string;
   refinements?: Refinement[];
-  pending_refinement?: Refinement | { id: string; count: 0; side?: never } | null;
+  pending_refinement?: Refinement | { id: string; count: 0; side?: never; restore_object_mode?: boolean } | null;
   refinement_error?: string | null;
 };
 
@@ -111,7 +114,7 @@ export function publicPlace(place: PlaceMeta): PublicPlace {
     name: place.name,
     lat: place.lat,
     lng: place.lng,
-    status: place.status,
+    status: place.status === "panorama_queued" ? "uploaded" : place.status === "panorama_processing" ? "processing" : place.status,
   };
 }
 

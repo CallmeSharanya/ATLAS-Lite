@@ -25,6 +25,8 @@ export async function POST(request: Request) {
     const lat = objectReconstruction ? 0 : Number(body.lat);
     const lng = objectReconstruction ? 0 : Number(body.lng);
     const video = body.source_type === "video";
+    const inside = body.capture_mode === "inside";
+    if (inside && !video) throw new PlaceInputError("Inside view requires a fixed-position 360° video.");
     const imageCount = Number(body.image_count);
     if (
       !name || name.length > 200 || !Number.isFinite(lat) ||
@@ -44,6 +46,7 @@ export async function POST(request: Request) {
     await savePlace({
       id, name, lat, lng, status: "awaiting_images",
       source_type: video ? "video" : "images",
+      capture_mode: inside ? "inside" : undefined,
       image_count: video ? undefined : imageCount,
       object_reconstruction: objectReconstruction,
       created_at: new Date().toISOString(),
