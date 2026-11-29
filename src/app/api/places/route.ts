@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
+import { appendAudit } from "@/lib/audit";
 import {
   createUpload,
   findDuplicate,
   generatePlaceId,
+  isSha256Hex,
   listPlaces,
   PlaceAuthError,
   PlaceInputError,
@@ -64,10 +66,11 @@ export async function POST(request: Request) {
       lng < -180 ||
       lng > 180 ||
       (accuracy !== undefined && (!Number.isFinite(accuracy) || accuracy < 0)) ||
-      body.consent !== true
+      body.consent !== true ||
+      (body.sha256 !== undefined && !isSha256Hex(body.sha256))
     ) {
       throw new PlaceInputError(
-        "Provide a name, valid coordinates, consent, and an optional valid accuracy"
+        "Provide a name, valid coordinates, consent, an optional valid accuracy and an optional sha256"
       );
     }
 
@@ -80,7 +83,7 @@ export async function POST(request: Request) {
     }
 
     const id = generatePlaceId();
-    const upload = await createUpload(id);
+    const upload = await createUpload(id, body.sha256);
     await savePlace({
       id,
       name,
@@ -91,6 +94,13 @@ export async function POST(request: Request) {
       created_at: new Date().toISOString(),
       orientation_euler_deg: [0, 0, 0],
       error: null,
+      ...(isSha256Hex(body.sha256) ? { upload_sha256: body.sha256 } : {}),
+    });
+    await appendAudit({
+      actor: "uploader",
+      action: "place.created",
+      place_id: id,
+      details: { name, has_checksum: isSha256Hex(body.sha256) },
     });
     return NextResponse.json({ id, upload }, { status: 201 });
   } catch (error) {

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { appendAudit } from "@/lib/audit";
 import {
   completePlaceUpload,
   PlaceAuthError,
@@ -19,6 +20,16 @@ export async function POST(
     requireUploadCode(request.headers.get("x-upload-code"));
     const { id } = await params;
     const place = await completePlaceUpload(id);
+    await appendAudit({
+      actor: "uploader",
+      action: "upload.completed",
+      place_id: id,
+      details: {
+        bytes: place.raw_bytes ?? 0,
+        sha256: place.upload_sha256 ?? null,
+        integrity: place.upload_integrity ?? "unverified",
+      },
+    });
     return NextResponse.json(publicPlace(place));
   } catch (error) {
     if (error instanceof PlaceAuthError) {

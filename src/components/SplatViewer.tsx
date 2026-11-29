@@ -1,241 +1,496 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ReconstructionSide } from "@/lib/refinements";
-
-const sideDirections: Record<ReconstructionSide, [number, number, number]> = {
-  Front: [0, 0, 1],
-  Right: [1, 0, 0],
-  Back: [0, 0, -1],
-  Left: [-1, 0, 0],
-  Top: [0, 1, 0.001],
-  Bottom: [0, -1, 0.001],
-};
+import type { Hotspot } from "@/lib/narration";
 
 const ZERO_ORIENTATION: [number, number, number] = [0, 0, 0];
+const METRICS_STORAGE_KEY = "atlasMetrics";
+
+/** One quality level from the manifest (url is a presigned link). */
+export type ViewerRung = {
+  id: string;
+  url: string;
+  bytes?: number;
+  min_device_memory_gb?: number;
+};
+
+/** "adaptive" (default), "r3only" (largest rung only) or "rN" (one rung, for tests). */
+export type ViewerMode = string;
+
+/** Point to look at and how far around it to show (from the worker's manifest). */
+export type StartView = { target: [number, number, number]; radius: number };
+
+export type ViewerMetrics = {
+  label: string;
+  mode: ViewerMode;
+  budgetSec: number;
+  firstFrameMs: number;
+  fullQualityMs: number;
+  bandwidthMbps: number;
+  /** Rung shown first, and the rung finally shown (same when there was no upgrade). */
+  firstRung: string;
+  finalRung: string;
+  deviceGB: number;
+  at: string;
+};
 
 export type SplatViewerProps = {
-  /** Direct URL of a SOG scene or GLB mesh. */
-  url: string;
-  kind?: "splat" | "mesh";
-  viewSide?: ReconstructionSide | null;
+  /** A single .sog file (used by /demo). Ignored when rungs are given. */
+  url?: string;
+  /** Quality ladder, smallest first. */
+  rungs?: ViewerRung[];
+  mode?: ViewerMode;
+  /** Download time budget for the upgrade, in seconds (SPEC: 8). */
+  budgetSec?: number;
+  /** Show the metrics overlay. */
+  debug?: boolean;
   /** Rotation applied to the splat entity, in degrees. */
   orientation_euler_deg?: [number, number, number];
+  hotspots?: Hotspot[];
+  activeHotspotId?: string | null;
+  onHotspotClick?: (id: string) => void;
+  /** Author mode: crosshair at the centre and access to the orbit pivot. */
+  author?: boolean;
+  /** Receives a function that returns the current orbit pivot in world space. */
+  onPivotReady?: (getPivot: () => [number, number, number]) => void;
+  /** Called when the first rung cannot be loaded (for example an expired link). */
+  onLoadError?: (message: string) => void;
+  /** Called once per load with the metrics (the place page reports downloaded rungs). */
+  onMetrics?: (metrics: ViewerMetrics) => void;
+  /** Called once the first quality level is on screen (used to lift the intro poster). */
+  onFirstFrame?: () => void;
+  /** Saved with the metrics, for example the place id. */
+  metricsLabel?: string;
+  /** Where to look first, in the splat's own coordinates (from the manifest). */
+  startView?: StartView;
   className?: string;
 };
 
-function fileNameFromUrl(url: string): string {
+type LoadedRung = {
+  asset: import("playcanvas").Asset;
+  objectUrl: string | null;
+  bytes: number;
+  seconds: number;
+};
+
+function fileNameFromUrl(url: string, fallback: string): string {
   try {
     const path = new URL(url, window.location.href).pathname;
     const name = path.split("/").filter(Boolean).pop();
-    return name && name.endsWith(".sog") ? name : "scene.sog";
+    return name && name.endsWith(".sog") ? name : fallback;
   } catch {
-    return "scene.sog";
+    return fallback;
   }
 }
 
+function waitFrames(count: number): Promise<void> {
+  return new Promise((resolve) => {
+    const step = (left: number) => {
+      if (left <= 0) resolve();
+      else requestAnimationFrame(() => step(left - 1));
+    };
+    step(count);
+  });
+}
+
+function saveMetrics(metrics: ViewerMetrics): void {
+  (window as unknown as { __metrics?: ViewerMetrics }).__metrics = metrics;
+  console.log("METRICS", JSON.stringify(metrics));
+  try {
+    const saved = JSON.parse(localStorage.getItem(METRICS_STORAGE_KEY) || "[]") as ViewerMetrics[];
+    localStorage.setItem(METRICS_STORAGE_KEY, JSON.stringify([...saved, metrics].slice(-20)));
+  } catch {
+    // Storage can be unavailable (private mode); the console line is still there.
+  }
+}
+
+/** Pick the starting rung index for a mode. */
+function startIndex(rungs: ViewerRung[], mode: ViewerMode): number {
+  if (mode === "r3only") return rungs.length - 1;
+  const match = /^r(\d+)$/.exec(mode);
+  if (match) {
+    const byId = rungs.findIndex((rung) => rung.id === mode);
+    if (byId >= 0) return byId;
+    return Math.min(Number(match[1]), rungs.length - 1);
+  }
+  return 0;
+}
+
 /**
- * Client-only PlayCanvas viewer for a SOG scene or GLB mesh.
- * It fills its container, loads the asset, frames it with the camera and
- * enables orbit, pan and zoom with mouse and touch.
+ * Client-only PlayCanvas viewer for Gaussian splats.
+ *
+ * Adaptive mode (SPEC section 7): download rung 0 and show it, estimate the
+ * bandwidth from that download, then upgrade to the largest rung that fits
+ * the time budget and the device memory.
  */
 export default function SplatViewer({
   url,
-  kind = "splat",
-  viewSide,
+  rungs,
+  mode = "adaptive",
+  budgetSec = 8,
+  debug = false,
   orientation_euler_deg = ZERO_ORIENTATION,
+  hotspots = [],
+  activeHotspotId = null,
+  onHotspotClick,
+  author = false,
+  onPivotReady,
+  onLoadError,
+  onMetrics,
+  onFirstFrame,
+  metricsLabel = "",
+  startView,
   className,
 }: SplatViewerProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const selectSide = useRef<((side: ReconstructionSide) => void) | null>(null);
-  const [loadMs, setLoadMs] = useState<number | null>(null);
+  const hotspotRefs = useRef(new Map<string, HTMLButtonElement>());
+  const hotspotsRef = useRef<Hotspot[]>(hotspots);
+  const splatEntityRef = useRef<import("playcanvas").Entity | null>(null);
+  const orientationRef = useRef(orientation_euler_deg);
+  const startViewRef = useRef(startView);
+  startViewRef.current = startView;
+  const callbacksRef = useRef({ onPivotReady, onLoadError, onMetrics, onFirstFrame });
+
+  const [status, setStatus] = useState("Loading 3D scene…");
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [metrics, setMetrics] = useState<ViewerMetrics | null>(null);
+  const [currentRung, setCurrentRung] = useState<string | null>(null);
 
+  hotspotsRef.current = hotspots;
+  callbacksRef.current = { onPivotReady, onLoadError, onMetrics, onFirstFrame };
+
+  // The rung list as a stable key, so a new package (fresh links) reloads.
+  const ladder: ViewerRung[] = rungs?.length ? rungs : url ? [{ id: "r0", url }] : [];
+  const ladderKey = ladder.map((rung) => `${rung.id}|${rung.url}`).join(",");
+  const ladderRef = useRef(ladder);
+  ladderRef.current = ladder;
+
+  // Re-orient the current splat without reloading it.
   const [rotX, rotY, rotZ] = orientation_euler_deg;
+  useEffect(() => {
+    orientationRef.current = [rotX, rotY, rotZ];
+    splatEntityRef.current?.setLocalEulerAngles(rotX, rotY, rotZ);
+  }, [rotX, rotY, rotZ]);
 
   useEffect(() => {
-    if (viewSide && loadMs !== null) selectSide.current?.(viewSide);
-  }, [viewSide, loadMs]);
+    const ladderNow = ladderRef.current;
+    if (!ladderNow.length) return;
 
-  useEffect(() => {
     let disposed = false;
     let app: import("playcanvas").Application | null = null;
-    let asset: import("playcanvas").Asset | null = null;
+    const loaded: LoadedRung[] = [];
     let resizeObserver: ResizeObserver | null = null;
 
     async function start() {
       const canvas = canvasRef.current;
-      if (!canvas) return;
+      const container = containerRef.current;
+      if (!canvas || !container) return;
 
-      setLoading(true);
+      setStatus("Loading 3D scene…");
       setError(null);
-      setLoadMs(null);
+      setNotice(null);
+      setMetrics(null);
+      setCurrentRung(null);
 
       try {
         // Load the engine and controls only in the browser.
         const pc = await import("playcanvas");
-        const { CameraControls } = await import(
-          "playcanvas/scripts/esm/camera-controls.mjs"
-        );
+        const { CameraControls } = await import("playcanvas/scripts/esm/camera-controls.mjs");
         if (disposed) return;
 
-        app = new pc.Application(canvas, {
+        const viewerApp = new pc.Application(canvas, {
           mouse: new pc.Mouse(canvas),
           touch: new pc.TouchDevice(canvas),
           graphicsDeviceOptions: { antialias: false, alpha: false },
         });
-        app.setCanvasFillMode(pc.FILLMODE_NONE);
-        app.setCanvasResolution(pc.RESOLUTION_AUTO);
-
-        resizeObserver = new ResizeObserver(() => app?.setCanvasResolution(pc.RESOLUTION_AUTO));
-        resizeObserver.observe(canvas);
+        app = viewerApp;
+        // Size the canvas to its container (not the window) so the viewer can
+        // also sit inside the admin layout.
+        viewerApp.setCanvasFillMode(pc.FILLMODE_NONE);
+        viewerApp.setCanvasResolution(pc.RESOLUTION_AUTO);
+        const fit = () => viewerApp.resizeCanvas(container.clientWidth, container.clientHeight);
+        fit();
+        resizeObserver = new ResizeObserver(fit);
+        resizeObserver.observe(container);
 
         const camera = new pc.Entity("camera");
         camera.addComponent("camera", {
-          clearColor: kind === "mesh" ? new pc.Color(0.75, 0.78, 0.77) : new pc.Color(0.05, 0.06, 0.08),
+          clearColor: new pc.Color(0.05, 0.06, 0.08),
           farClip: 100000,
         });
         camera.setPosition(0, 0, 5);
-        app.root.addChild(camera);
-        app.start();
+        viewerApp.root.addChild(camera);
+        viewerApp.start();
 
-        const currentApp = app;
-        const splatAsset = new pc.Asset("scene", kind === "mesh" ? "container" : "gsplat", {
-          url,
-          filename: kind === "mesh" ? "model.glb" : fileNameFromUrl(url),
+        // Keep hotspot buttons over their 3D positions every frame.
+        const world = new pc.Vec3();
+        const screen = new pc.Vec3();
+        const view = new pc.Vec3();
+        viewerApp.on("update", () => {
+          const cameraComponent = camera.camera;
+          if (!cameraComponent) return;
+          for (const hotspot of hotspotsRef.current) {
+            const button = hotspotRefs.current.get(hotspot.id);
+            if (!button) continue;
+            world.set(hotspot.position[0], hotspot.position[1], hotspot.position[2]);
+            // Behind the camera when the view-space z is zero or greater.
+            cameraComponent.viewMatrix.transformPoint(world, view);
+            if (view.z >= 0 || !splatEntityRef.current) {
+              button.style.display = "none";
+              continue;
+            }
+            cameraComponent.worldToScreen(world, screen);
+            button.style.display = "";
+            button.style.transform = `translate(${screen.x}px, ${screen.y}px) translate(-50%, -50%)`;
+          }
         });
-        asset = splatAsset;
-        currentApp.assets.add(splatAsset);
+
+        /** Download one rung, measure it, and load it as a gsplat asset. */
+        async function loadRung(rung: ViewerRung, name: string): Promise<LoadedRung> {
+          const filename = fileNameFromUrl(rung.url, `${rung.id}.sog`);
+          const started = performance.now();
+          let objectUrl: string | null = null;
+          let bytes = rung.bytes ?? 0;
+          let assetUrl = rung.url;
+          try {
+            // Fetch first so the download speed can be measured exactly.
+            const response = await fetch(rung.url);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const blob = await response.blob();
+            bytes = blob.size;
+            objectUrl = URL.createObjectURL(blob);
+            assetUrl = objectUrl;
+          } catch (fetchError) {
+            // Fall back to letting the engine download it (still timed below).
+            if (fetchError instanceof Error && /^HTTP 4/.test(fetchError.message)) throw fetchError;
+          }
+          const downloaded = performance.now();
+
+          const asset = new pc.Asset(name, "gsplat", { url: assetUrl, filename });
+          await new Promise<void>((resolve, reject) => {
+            asset.once("load", () => resolve());
+            asset.once("error", (reason: unknown) =>
+              reject(new Error(typeof reason === "string" ? reason : "Could not load the .sog file."))
+            );
+            viewerApp.assets.add(asset);
+            viewerApp.assets.load(asset);
+          });
+          const seconds = ((objectUrl ? downloaded : performance.now()) - started) / 1000;
+          const result = { asset, objectUrl, bytes, seconds: Math.max(seconds, 0.001) };
+          loaded.push(result);
+          return result;
+        }
+
+        function showRung(rungAsset: import("playcanvas").Asset): import("playcanvas").Entity {
+          const entity = new pc.Entity("splat");
+          entity.addComponent("gsplat", { asset: rungAsset });
+          const [x, y, z] = orientationRef.current;
+          entity.setLocalEulerAngles(x, y, z);
+          viewerApp.root.addChild(entity);
+          return entity;
+        }
 
         const started = performance.now();
+        const deviceGB =
+          (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
+        const firstIndex = startIndex(ladderNow, mode);
+        const firstRung = ladderNow[firstIndex];
 
-        splatAsset.once("load", () => {
-          if (disposed || !currentApp) return;
-
-          const entity = kind === "mesh"
-            ? (splatAsset.resource as import("playcanvas").ContainerResource).instantiateRenderEntity()
-            : new pc.Entity("splat");
-          if (kind === "splat") entity.addComponent("gsplat", { asset: splatAsset });
-          entity.setLocalEulerAngles(rotX, rotY, rotZ);
-          currentApp.root.addChild(entity);
-
-          // Frame the splat using its bounding box so scans of any size are visible.
-          const resource = splatAsset.resource as
-            | { aabb?: import("playcanvas").BoundingBox }
-            | undefined;
-          let aabb = resource?.aabb;
-          if (kind === "mesh") {
-            for (const render of entity.findComponents("render") as import("playcanvas").RenderComponent[]) {
-              for (const instance of render.meshInstances) {
-                if (aabb) aabb.add(instance.aabb);
-                else aabb = instance.aabb.clone();
-                if (instance.material instanceof pc.StandardMaterial) {
-                  instance.material.cull = pc.CULLFACE_NONE;
-                  instance.material.twoSidedLighting = true;
-                  instance.material.useMetalness = true;
-                  instance.material.metalness = 0;
-                  instance.material.useSkybox = false;
-                  instance.material.update();
-                }
-              }
-            }
-            currentApp.scene.ambientLight = new pc.Color(0.82, 0.82, 0.82);
-            const light = new pc.Entity("light");
-            light.addComponent("light", { type: "directional", intensity: 0.65 });
-            light.setEulerAngles(45, 30, 0);
-            camera.addChild(light);
-          }
-          let radius = 3;
-          const center = new pc.Vec3(0, 0, 0);
-          if (aabb) {
-            const r = aabb.halfExtents.length();
-            if (Number.isFinite(r) && r > 0) radius = r;
-            center.copy(aabb.center);
-          }
-
-          const worldCenter = new pc.Vec3();
-          if (kind === "mesh") worldCenter.copy(center);
-          else entity.getWorldTransform().transformPoint(center, worldCenter);
-          if (camera.camera && kind === "mesh") {
-            camera.camera.nearClip = radius / 1000;
-            camera.camera.farClip = radius * 100;
-          }
-
-          const distance = radius * 2.6;
-          camera.setPosition(
-            worldCenter.x,
-            worldCenter.y + radius * 0.15,
-            worldCenter.z + distance
-          );
-          camera.lookAt(worldCenter);
-
-          camera.addComponent("script");
-          const controls = camera.script?.create(CameraControls, {
-            properties: {
-              focusPoint: worldCenter.clone(),
-              enableFly: false,
-              enablePan: true,
-            },
-          });
-
-          selectSide.current = (side) => {
-            const position = new pc.Vec3(...sideDirections[side]).normalize().mulScalar(distance).add(worldCenter);
-            controls?.reset(worldCenter, position);
-          };
-          setLoadMs(performance.now() - started);
-          setLoading(false);
-        });
-
-        splatAsset.once("error", (err) => {
+        let first: LoadedRung;
+        try {
+          first = await loadRung(firstRung, firstRung.id);
+        } catch (loadError) {
           if (disposed) return;
-          setLoading(false);
-          setError(
-            typeof err === "string"
-              ? err
-              : "Could not load the 3D file."
-          );
+          const message =
+            loadError instanceof Error ? loadError.message : "Could not load the 3D scene.";
+          setError(`${message} Check the link and the storage CORS settings.`);
+          callbacksRef.current.onLoadError?.(message);
+          return;
+        }
+        if (disposed) return;
+
+        const firstEntity = showRung(first.asset);
+        splatEntityRef.current = firstEntity;
+        setCurrentRung(firstRung.id);
+
+        // Frame the splat. Prefer the worker's start view (the dense core of the
+        // scan); real scans include far background, so the bounding box is a
+        // poor fit. Fall back to the bounding box for packages without one.
+        const resource = first.asset.resource as { aabb?: import("playcanvas").BoundingBox } | undefined;
+        const aabb = resource?.aabb;
+        let radius = 3;
+        const center = new pc.Vec3(0, 0, 0);
+        const startAt = startViewRef.current;
+        if (startAt && startAt.radius > 0) {
+          radius = startAt.radius;
+          center.set(startAt.target[0], startAt.target[1], startAt.target[2]);
+        } else if (aabb) {
+          const r = aabb.halfExtents.length();
+          if (Number.isFinite(r) && r > 0) radius = r;
+          center.copy(aabb.center);
+        }
+        const worldCenter = new pc.Vec3();
+        firstEntity.getWorldTransform().transformPoint(center, worldCenter);
+        // The camera's field of view is vertical, so a tall phone screen sees less
+        // sideways: step back by the aspect ratio to keep the subject in frame.
+        const aspect = container.clientWidth / Math.max(1, container.clientHeight);
+        const distance = radius * 2.6 * Math.max(1, 1 / Math.max(aspect, 0.3));
+        camera.setPosition(worldCenter.x, worldCenter.y + radius * 0.15, worldCenter.z + distance);
+        camera.lookAt(worldCenter);
+        camera.addComponent("script");
+        const controls = camera.script?.create(CameraControls, {
+          properties: { focusPoint: worldCenter.clone(), enableFly: false, enablePan: true },
+        }) as { focusPoint?: import("playcanvas").Vec3 } | null | undefined;
+
+        callbacksRef.current.onPivotReady?.(() => {
+          const point = controls?.focusPoint;
+          return point ? [point.x, point.y, point.z] : [worldCenter.x, worldCenter.y, worldCenter.z];
         });
 
-        currentApp.assets.load(splatAsset);
-      } catch (err) {
+        await waitFrames(2);
         if (disposed) return;
-        setLoading(false);
-        setError(err instanceof Error ? err.message : String(err));
+        const firstFrameMs = performance.now() - started;
+        callbacksRef.current.onFirstFrame?.();
+        const bytesPerSec = first.bytes / first.seconds;
+
+        // Choose the largest rung that fits the time budget and device memory.
+        let chosen = firstIndex;
+        if (mode === "adaptive") {
+          ladderNow.forEach((rung, index) => {
+            const bytes = rung.bytes ?? Infinity;
+            if (bytes / bytesPerSec <= budgetSec && (rung.min_device_memory_gb ?? 0) <= deviceGB) {
+              chosen = index;
+            }
+          });
+        }
+
+        let finalRung = firstRung.id;
+        let fullQualityMs = firstFrameMs;
+        if (chosen !== firstIndex) {
+          setStatus(`Sharpening (${ladderNow[chosen].id})…`);
+          try {
+            const better = await loadRung(ladderNow[chosen], ladderNow[chosen].id);
+            if (disposed) return;
+            const betterEntity = showRung(better.asset);
+            await waitFrames(2);
+            if (disposed) return;
+            // Swap only after the better rung is on screen, then free the old one.
+            firstEntity.destroy();
+            first.asset.unload();
+            splatEntityRef.current = betterEntity;
+            finalRung = ladderNow[chosen].id;
+            setCurrentRung(finalRung);
+            fullQualityMs = performance.now() - started;
+          } catch {
+            if (disposed) return;
+            setNotice("Could not load a sharper version. Showing the current one.");
+          }
+        }
+
+        const result: ViewerMetrics = {
+          label: metricsLabel,
+          mode,
+          budgetSec,
+          firstFrameMs: Math.round(firstFrameMs),
+          fullQualityMs: Math.round(fullQualityMs),
+          bandwidthMbps: Number(((bytesPerSec * 8) / 1_000_000).toFixed(2)),
+          firstRung: firstRung.id,
+          finalRung,
+          deviceGB,
+          at: new Date().toISOString(),
+        };
+        saveMetrics(result);
+        callbacksRef.current.onMetrics?.(result);
+        setMetrics(result);
+        setStatus("");
+      } catch (startError) {
+        if (disposed) return;
+        setError(startError instanceof Error ? startError.message : String(startError));
       }
     }
 
-    start();
+    void start();
 
     return () => {
       disposed = true;
       resizeObserver?.disconnect();
-      selectSide.current = null;
+      splatEntityRef.current = null;
       try {
-        asset?.unload();
-        if (asset && app) app.assets.remove(asset);
+        for (const item of loaded) {
+          item.asset.unload();
+          if (item.objectUrl) URL.revokeObjectURL(item.objectUrl);
+        }
         app?.destroy();
       } catch {
         // Ignore cleanup errors while the app is being destroyed.
       }
       app = null;
-      asset = null;
     };
-  }, [url, kind, rotX, rotY, rotZ]);
+  }, [ladderKey, mode, budgetSec, metricsLabel]);
 
   return (
-    <div className={`relative h-full w-full overflow-hidden bg-slate-900 ${className ?? ""}`}>
+    <div ref={containerRef} className={`relative h-full w-full overflow-hidden bg-slate-900 ${className ?? ""}`}>
       <canvas ref={canvasRef} className="block h-full w-full touch-none" />
 
-      <div className="pointer-events-none absolute left-3 top-3 rounded-lg bg-black/60 px-3 py-2 text-sm text-white shadow-lg">
-        {loading && loadMs === null && !error ? (
-          <span>Loading 3D scene…</span>
-        ) : error ? (
-          <span className="text-red-300">{error}</span>
-        ) : (
-          <span>Loaded in {Math.round(loadMs ?? 0)} ms</span>
-        )}
+      {/* Hotspot buttons, positioned every frame by the update loop above. */}
+      <div className="pointer-events-none absolute inset-0">
+        {hotspots.map((hotspot) => (
+          <button
+            key={hotspot.id}
+            ref={(element) => {
+              if (element) hotspotRefs.current.set(hotspot.id, element);
+              else hotspotRefs.current.delete(hotspot.id);
+            }}
+            type="button"
+            onClick={() => onHotspotClick?.(hotspot.id)}
+            style={{ display: "none" }}
+            className={`group pointer-events-auto absolute left-0 top-0 flex min-h-11 items-center gap-2.5 rounded-full py-2 pl-2 pr-4 text-[12px] font-semibold uppercase tracking-[0.14em] shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md transition-colors duration-300 ${
+              activeHotspotId === hotspot.id
+                ? "bg-gold-soft text-night"
+                : "bg-night/70 text-cream hover:bg-night/85"
+            }`}
+          >
+            {/* glowing marker with a slow ring, like a lamp on the monument */}
+            <span className="relative grid size-6 place-items-center" aria-hidden>
+              <span className="hotspot-ring absolute inset-0 rounded-full bg-gold-soft/60" />
+              <span className="relative size-3 rounded-full bg-gold-pale shadow-[0_0_12px_#f2d08b]" />
+            </span>
+            {hotspot.label}
+          </button>
+        ))}
       </div>
+
+      {author && (
+        <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" aria-hidden>
+          <div className="relative size-10">
+            <div className="absolute left-1/2 top-0 h-full w-0.5 -translate-x-1/2 bg-white/90 shadow" />
+            <div className="absolute left-0 top-1/2 h-0.5 w-full -translate-y-1/2 bg-white/90 shadow" />
+          </div>
+        </div>
+      )}
+
+      {(status || error || notice) && (
+        <div className="pointer-events-none absolute left-3 top-3 max-w-[80%] rounded-lg bg-black/60 px-3 py-2 text-sm text-white shadow-lg">
+          {error ? <span className="text-red-300">{error}</span> : notice ? <span>{notice}</span> : <span>{status}</span>}
+        </div>
+      )}
+
+      {debug && (
+        <div className="pointer-events-none absolute bottom-3 left-3 rounded-lg bg-black/70 px-3 py-2 font-mono text-xs leading-5 text-white">
+          <div>mode: {mode} · budget: {budgetSec}s</div>
+          <div>rung: {currentRung ?? "…"}</div>
+          {metrics && (
+            <>
+              <div>first frame: {metrics.firstFrameMs} ms</div>
+              <div>full quality: {metrics.fullQualityMs} ms</div>
+              <div>bandwidth: {metrics.bandwidthMbps} Mbps</div>
+              <div>device: {metrics.deviceGB} GB</div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import type { Refinement } from "./refinements";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
+import { HeadObjectCommand } from "@aws-sdk/client-s3";
 import { env, EnvConfigurationError } from "./env";
 import {
   getClient,
@@ -11,6 +12,9 @@ import {
   putJson,
   deletePrefix,
 } from "./s3";
+import { isWithinRadius } from "./geo";
+
+export { haversineDistanceM, isWithinRadius } from "./geo";
 
 export type PlaceStatus =
   | "awaiting_upload"
@@ -44,6 +48,10 @@ export type PlaceMeta = {
   refinements?: Refinement[];
   pending_refinement?: Refinement | { id: string; count: 0; side?: never; restore_object_mode?: boolean } | null;
   refinement_error?: string | null;
+  /** SHA-256 (hex) the uploader's browser computed before uploading. */
+  upload_sha256?: string;
+  /** How the upload's integrity was checked: by S3 on arrival, or not at all (old uploads). */
+  upload_integrity?: "s3-verified" | "unverified";
 };
 
 export type PublicPlace = Pick<
@@ -54,49 +62,24 @@ export type PublicPlace = Pick<
 type CachedPlaces = { expiresAt: number; places: PlaceMeta[] };
 let cache: CachedPlaces | null = null;
 
-export function haversineDistanceM(
-  lat1: number,
-  lng1: number,
-  lat2: number,
-  lng2: number
-): number {
-  const radiusM = 6_371_000;
-  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
-  const dLat = toRadians(lat2 - lat1);
-  const dLng = toRadians(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRadians(lat1)) *
-      Math.cos(toRadians(lat2)) *
-      Math.sin(dLng / 2) ** 2;
-  return radiusM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-export function isWithinRadius(
-  place: Pick<PlaceMeta, "lat" | "lng">,
-  lat: number,
-  lng: number,
-  radiusM: number
-): boolean {
-  return haversineDistanceM(place.lat, place.lng, lat, lng) <= radiusM;
-}
-
 export function invalidatePlacesCache(): void {
   cache = null;
 }
 
-export async function listPlaces(): Promise<PlaceMeta[]> {
-  if (cache && cache.expiresAt > Date.now()) return cache.places;
+export async function listPlaces({ includeUnlisted = false } = {}): Promise<PlaceMeta[]> {
+  if (cache && cache.expiresAt > Date.now()) {
+    return includeUnlisted ? cache.places : cache.places.filter((place) => !place.object_reconstruction);
+  }
 
   const prefixes = await listPrefixes("places/");
   const places = (
     await Promise.all(
       prefixes.map((prefix) => getJson<PlaceMeta>(`${prefix}meta.json`))
     )
-  ).filter((place): place is PlaceMeta => place !== null && !place.object_reconstruction);
+  ).filter((place): place is PlaceMeta => place !== null);
 
   cache = { places, expiresAt: Date.now() + 30_000 };
-  return places;
+  return includeUnlisted ? places : places.filter((place) => !place.object_reconstruction);
 }
 
 export async function getPlace(id: string): Promise<PlaceMeta | null> {
@@ -137,21 +120,45 @@ export function requireUploadCode(value: string | null): void {
   }
 }
 
+export function requireAdminToken(value: string | null): void {
+  if (!value || !constantTimeEqual(value, env.ADMIN_TOKEN)) {
+    throw new PlaceAuthError("Invalid or missing admin token");
+  }
+}
+
 export class PlaceAuthError extends Error {
-  constructor() {
-    super("Invalid or missing upload code");
+  constructor(message = "Invalid or missing upload code") {
+    super(message);
     this.name = "PlaceAuthError";
   }
 }
 
+/** True for a 64-character lowercase hex SHA-256. */
+export function isSha256Hex(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+/**
+ * Presigned POST for the raw scan. With the browser's SHA-256, S3 itself
+ * checks the received bytes against it and rejects a corrupted upload.
+ */
 export async function createUpload(
-  id: string
+  id: string,
+  sha256Hex?: string
 ): Promise<{ url: string; fields: Record<string, string> }> {
   return createPresignedPost(getClient(), {
     Bucket: getBucket(),
     Key: `places/${id}/raw/scan.ply`,
     Conditions: [["content-length-range", 1, env.MAX_UPLOAD_MB * 1_000_000]],
-    Fields: { "Content-Type": "application/octet-stream" },
+    Fields: {
+      "Content-Type": "application/octet-stream",
+      ...(sha256Hex
+        ? {
+            "x-amz-checksum-algorithm": "SHA256",
+            "x-amz-checksum-sha256": Buffer.from(sha256Hex, "hex").toString("base64"),
+          }
+        : {}),
+    },
     Expires: 900,
   });
 }
@@ -219,11 +226,26 @@ export async function completePlaceUpload(id: string): Promise<PlaceMeta> {
     );
   }
 
+  // S3 stored the SHA-256 it verified on arrival; compare it with the browser's.
+  let integrity: PlaceMeta["upload_integrity"] = "unverified";
+  if (place.upload_sha256) {
+    const head = await getClient().send(
+      new HeadObjectCommand({ Bucket: getBucket(), Key: `places/${id}/raw/scan.ply`, ChecksumMode: "ENABLED" })
+    );
+    const stored = head.ChecksumSHA256 ? Buffer.from(head.ChecksumSHA256, "base64").toString("hex") : "";
+    if (stored !== place.upload_sha256) {
+      await deletePrefix(`places/${id}/raw/`);
+      throw new PlaceInputError("The uploaded file does not match its checksum. Please upload it again.");
+    }
+    integrity = "s3-verified";
+  }
+
   const updated: PlaceMeta = {
     ...place,
     status: "uploaded",
     uploaded_at: new Date().toISOString(),
     raw_bytes: object.contentLength,
+    upload_integrity: integrity,
   };
   await savePlace(updated);
   return updated;

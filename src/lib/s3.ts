@@ -15,7 +15,9 @@ import {
   HeadObjectCommand,
   ListObjectsV2Command,
   DeleteObjectsCommand,
+  DeleteObjectCommand,
 } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { env } from "./env";
 
 // ---------- Lazy S3 Client ----------
@@ -205,6 +207,22 @@ export async function listObjects(
     key: obj.Key ?? "",
     size: obj.Size ?? 0,
   }));
+}
+
+/**
+ * Delete a single object. Deleting a missing key is not an error in S3.
+ */
+export async function deleteObject(key: string): Promise<void> {
+  await getClient().send(new DeleteObjectCommand({ Bucket: getBucket(), Key: key }));
+}
+
+/**
+ * Presigned GET link for a private object (default 1 hour).
+ */
+export async function signedGetUrl(key: string, expiresInSeconds = 3600): Promise<string> {
+  return getSignedUrl(getClient(), new GetObjectCommand({ Bucket: getBucket(), Key: key }), {
+    expiresIn: expiresInSeconds,
+  });
 }
 
 // Re-export the lazy client getter for modules that need the raw client
