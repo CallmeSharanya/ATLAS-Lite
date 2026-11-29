@@ -3,7 +3,10 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { AtlasShell, StatusNotice } from "@/components/AtlasShell";
+import { Photo } from "@/components/poster/Photo";
+import { PosterFooter } from "@/components/poster/PosterFooter";
+import { PosterNav } from "@/components/poster/PosterNav";
+import { PHOTOS } from "@/components/poster/photos";
 import ReconstructionViewer from "@/components/ReconstructionViewer";
 import RefineModel from "@/components/RefineModel";
 import PanoramaViewer from "@/components/PanoramaViewer";
@@ -89,59 +92,82 @@ export default function PlaceStatusPage() {
   const insideMode = place?.capture_mode === "inside";
   const uploadPage = reconstruction ? "/reconstruct" : "/scan";
 
+  const showResult = status === "ready" || pendingUpdate;
+  const needsPanorama = insideMode && currentViewer && currentViewer.kind !== "panorama";
+  const notice = "rounded-xl border border-cream/20 bg-night/80 px-4 py-3 text-sm leading-relaxed text-cream";
+
   return (
-    <AtlasShell eyebrow="Your place">
-      <main className="mx-auto max-w-2xl px-5 py-10 sm:px-8">
-        <Link href="/" className="text-sm font-bold text-[#1f5c4d]">← Back home</Link>
-        {error && <div className="mt-8"><StatusNotice>{error}</StatusNotice><button onClick={() => void loadPlace()} className="mt-4 text-sm font-bold text-[#1f5c4d] underline">Try again</button></div>}
-        {!error && !place && <div className="mt-12 animate-pulse rounded-3xl bg-[#e6f0eb] p-8 text-[#5f7167]">Loading your scan…</div>}
-        {place && (
-          <>
-            <p className="mt-10 text-sm font-bold uppercase tracking-[0.18em] text-[#c47a3a]">{reconstruction ? "Reconstruction status" : "Scan status"}</p>
-            <h1 className="mt-3 text-4xl font-bold tracking-tight text-[#18382d]">{place.name}</h1>
+    <div className="poster-page min-h-dvh">
+      <div className="relative isolate">
+        <div className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[34rem] overflow-hidden" aria-hidden>
+          <Photo photo={PHOTOS["gopuram-tank-illustration"]} position="50% 38%" priority />
+          <div className="absolute inset-0 bg-gradient-to-b from-night/55 via-night/80 to-night" />
+          <div className="grain" />
+        </div>
+        <PosterNav />
+        <main className="mx-auto min-h-[80dvh] max-w-5xl px-5 pb-16 pt-28 sm:px-8 lg:pt-32">
+          {error && <div role="alert" className={notice}>{error}<button className="ml-3 font-semibold text-gold-pale underline" onClick={() => void loadPlace()}>Try again</button></div>}
+          {!error && !place && <p role="status" className={notice}>Loading your result...</p>}
+          {place && <>
+            <p className="eyebrow text-gold-soft">{insideMode ? "Inside view" : "3D model"}</p>
+            <h1 className="poster-title mt-3 text-[clamp(2.2rem,8vw,5rem)] leading-none text-gold-pale [overflow-wrap:anywhere]">{place.name}</h1>
+
             {place.status === "failed" ? (
-              <div className="mt-8"><StatusNotice>{place.failure_hint ?? "The 3D scene could not be prepared. Please start a new upload or ask the project admin for help."}</StatusNotice><Link href={uploadPage} className="mt-5 inline-block rounded-xl bg-[#1f5c4d] px-5 py-3 text-sm font-bold text-white">Try another upload</Link></div>
+              <div className="mt-6">
+                <p role="alert" className={notice}>{place.failure_hint ?? "The 3D scene could not be prepared. Please start a new upload or ask the project admin for help."}</p>
+                <Link href={uploadPage} className="btn-gold mt-4">Try another upload</Link>
+              </div>
             ) : ["awaiting_upload", "awaiting_images"].includes(place.status) ? (
-              <div className="mt-8"><StatusNotice tone="info">This upload is waiting for its files.</StatusNotice><Link href={uploadPage} className="mt-5 inline-block rounded-xl bg-[#1f5c4d] px-5 py-3 text-sm font-bold text-white">Back to upload</Link></div>
-            ) : (
-              <section className="mt-8 rounded-3xl border border-[#dce4dc] bg-white p-6 shadow-[0_8px_24px_rgba(35,65,48,0.06)]">
-                <div className="space-y-7">
-                  {stages.map((stage, index) => {
-                    const complete = index < currentIndex;
-                    const active = index === currentIndex;
-                    return (
-                      <div key={stage.key} className="flex gap-4">
-                        <div className={`grid size-10 shrink-0 place-items-center rounded-full text-sm font-bold ${complete || active ? "bg-[#1f5c4d] text-white" : "bg-[#edf2ee] text-[#8a9b90]"}`}>{complete ? "✓" : index + 1}</div>
-                        <div><h2 className={`font-bold ${active ? "text-[#1f5c4d]" : "text-[#375247]"}`}>{stage.label}</h2><p className="mt-1 text-sm leading-6 text-[#6d7f73]">{active && insideMode && stage.key === "uploaded" ? "Waiting for the panorama worker." : active ? stage.copy : complete ? "Complete." : "Coming next."}</p></div>
-                      </div>
-                    );
-                  })}
-                </div>
-                {(place.status === "ready" || pendingUpdate) ? (
-                  <div className="mt-8">
-                    <p className="mb-3 font-bold text-[#1f5c4d]">{place.pending_side ? "Updating the " + place.pending_side.toLowerCase() + " side" : place.rebuilding ? "Rebuilding model" : "Ready to explore"}</p>
-                    {pendingUpdate && <p className="mb-3 text-sm text-[#5f7167]" role="status">{insideMode && currentViewer?.kind !== "panorama" ? "The panorama will appear here when processing finishes." : "You can explore the current result while the update is processing."}</p>}
-                    {place.refinement_error && <div className="mb-3"><StatusNotice>{place.refinement_error}</StatusNotice></div>}
-                    {insideMode && currentViewer?.kind === "panorama" && <p className="mb-3 text-sm text-[#5f7167]">Drag or use the arrow keys to look around from the filming spot. {(currentViewer.horizontal_coverage ?? 360) < 355 ? "Some directions are missing because they could not be stitched from the video." : "The ceiling or floor may be missing if they were out of frame."}</p>}
-                    {!insideMode && currentViewer?.quality === "sparse" && <p className="mb-3 text-sm text-[#5f7167]">Only part of the surface could be recovered. Add sharper, overlapping photos of the sides that need more detail.</p>}
-                    {currentViewer?.quality === "silhouette" && <p className="mb-3 text-sm text-[#5f7167]">The visible outlines guide this model. Fine folds and hidden surfaces may be approximate.</p>}
-                    {!insideMode && currentViewer?.downloadUrl && <a href={currentViewer.downloadUrl} className="mb-3 inline-block text-sm font-bold text-[#1f5c4d] underline">Download GLB model</a>}
-                    {viewerError && <div className="mb-4"><StatusNotice>{viewerError}</StatusNotice><button className="mt-2 underline" onClick={() => { setViewerError(""); setViewerAttempt((attempt) => attempt + 1); }}>Retry viewer</button></div>}
-                    {insideMode && currentViewer && currentViewer.kind !== "panorama" ? (
-                      <StatusNotice tone="info">{pendingUpdate ? "Preparing the panorama from the original video." : "This upload was processed as a 3D mesh. Rebuild it from the original video to generate the panorama."}</StatusNotice>
-                    ) : (
-                      <div className="h-[min(70vh,600px)] min-h-[360px] overflow-hidden rounded-2xl">
-                        {currentViewer ? currentViewer.kind === "panorama" ? <PanoramaViewer url={currentViewer.url} initialYaw={currentViewer.initial_yaw} /> : currentViewer.kind === "pointcloud" ? <PointCloudViewer url={currentViewer.url} /> : <ReconstructionViewer url={currentViewer.url} kind={currentViewer.kind} viewSide={side} orientation_euler_deg={currentViewer.orientation_euler_deg} /> : <div className="grid h-full place-items-center bg-slate-900 text-white">Loading viewer…</div>}
-                      </div>
-                    )}
-                    {reconstruction && place.status === "ready" && currentViewer && (!insideMode || currentViewer.kind !== "panorama") && <RefineModel id={id} side={side} onSide={setSide} previous={place.refinements ?? []} onQueued={loadPlace} rebuildOnly={insideMode} canConvertToPanorama={place.source_type === "video" && !insideMode} />}
+              <div className="mt-6">
+                <p className={notice}>This upload is waiting for its files.</p>
+                <Link href={uploadPage} className="btn-gold mt-4">Back to upload</Link>
+              </div>
+            ) : <>
+              {status !== "ready" && (
+                <section className="mt-7 rounded-2xl border border-cream/20 bg-night/80 p-4 text-cream sm:p-6" aria-label="Reconstruction progress">
+                  <ol className="grid grid-cols-3 gap-3">
+                    {stages.map((stage, index) => (
+                      <li key={stage.key} aria-current={index === currentIndex ? "step" : undefined} className={index <= currentIndex ? "text-gold-pale" : "text-cream/65"}>
+                        <div className={index <= currentIndex ? "mb-2 h-1 rounded-full bg-gold-soft" : "mb-2 h-1 rounded-full bg-cream/20"} />
+                        <span className="text-xs font-semibold sm:text-sm">{stage.label}</span>
+                      </li>
+                    ))}
+                  </ol>
+                  <p role="status" className="mt-4 text-sm text-cream/85">
+                    {pendingUpdate
+                      ? place.pending_side ? "Updating the " + place.pending_side.toLowerCase() + " side." : "Rebuilding from the original capture."
+                      : insideMode && status === "uploaded" ? "Waiting for the panorama worker." : stages[currentIndex]?.copy}
+                  </p>
+                  <p className="mt-1 text-sm text-cream/70">{showResult && !needsPanorama ? "You can explore the current result while the update is processing." : "This page updates automatically. Processing can take several minutes."}</p>
+                </section>
+              )}
+
+              {showResult && (
+                <section className="mt-7 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 className="poster-title text-2xl text-gold-pale sm:text-3xl">{insideMode ? "Explore the panorama" : "Explore the model"}</h2>
+                    {!insideMode && currentViewer?.downloadUrl && <a href={currentViewer.downloadUrl} className="btn-ghost">Download GLB model</a>}
                   </div>
-                ) : <p className="mt-8 border-t border-[#edf1ed] pt-5 text-sm text-[#6d7f73]">{reconstruction ? "Reconstruction can take several minutes. This page checks for updates automatically." : "This page checks for updates every 5 seconds."}</p>}
-              </section>
-            )}
-          </>
-        )}
-      </main>
-    </AtlasShell>
+                  {place.refinement_error && <p role="alert" className={notice}>{place.refinement_error}</p>}
+                  {currentViewer?.kind === "panorama" && <p className="text-sm leading-relaxed text-cream/85">Drag or use the arrow keys to look around from the filming spot. {(currentViewer.horizontal_coverage ?? 360) < 355 ? "Some directions are missing because they could not be stitched from the video." : "The ceiling or floor may be missing if they were out of frame."}</p>}
+                  {!insideMode && currentViewer?.quality === "sparse" && <p className="text-sm text-cream/85">Only part of the surface could be recovered. Add sharper, overlapping photos of the sides that need more detail.</p>}
+                  {currentViewer?.quality === "silhouette" && <p className="text-sm text-cream/85">The visible outlines guide this model. Fine folds and hidden surfaces may be approximate.</p>}
+                  {viewerError && <div role="alert" className={notice}>{viewerError}<button className="ml-3 font-semibold text-gold-pale underline" onClick={() => { setViewerError(""); setViewerAttempt((attempt) => attempt + 1); }}>Retry viewer</button></div>}
+                  {needsPanorama ? (
+                    <p className={notice}>{pendingUpdate ? "Preparing the panorama from the original video." : "This upload was processed as a 3D mesh. Rebuild it from the original video to generate the panorama."}</p>
+                  ) : (
+                    <div className="h-[min(64vh,620px)] min-h-[340px] overflow-hidden rounded-2xl border border-cream/20 shadow-[0_24px_60px_rgba(0,0,0,0.45)]">
+                      {currentViewer ? currentViewer.kind === "panorama" ? <PanoramaViewer url={currentViewer.url} initialYaw={currentViewer.initial_yaw} /> : currentViewer.kind === "pointcloud" ? <PointCloudViewer url={currentViewer.url} /> : <ReconstructionViewer url={currentViewer.url} kind={currentViewer.kind} viewSide={side} orientation_euler_deg={currentViewer.orientation_euler_deg} /> : <div className="grid h-full place-items-center bg-night text-cream">Loading viewer...</div>}
+                    </div>
+                  )}
+                  {reconstruction && place.status === "ready" && currentViewer && (!insideMode || currentViewer.kind !== "panorama") && <RefineModel id={id} side={side} onSide={setSide} previous={place.refinements ?? []} onQueued={loadPlace} rebuildOnly={insideMode} canConvertToPanorama={place.source_type === "video" && !insideMode} />}
+                </section>
+              )}
+            </>}
+          </>}
+        </main>
+      </div>
+      <PosterFooter />
+    </div>
   );
 }
