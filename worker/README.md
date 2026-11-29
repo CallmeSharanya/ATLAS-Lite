@@ -1,13 +1,13 @@
 # Atlas Lite worker
 
-The worker processes uploaded PLY files into a SOG quality ladder and creates
-audio for approved narration. It runs locally on the developer's machine and
+The worker builds GLB models from photos or video, processes uploaded PLY
+files into a SOG quality ladder, and creates audio for approved narration. It runs locally on the developer's machine and
 uses the same private S3 bucket as the web app.
 
 ## Prerequisites
 
-- Python 3.10 or newer
-- Node.js and the `splat-transform` CLI:
+- Python 3.10 to 3.12 (3.12 recommended for the worker dependencies)
+- For existing PLY uploads, Node.js and the `splat-transform` CLI:
 
 ```text
 npm install -g @playcanvas/splat-transform
@@ -81,3 +81,22 @@ python worker.py --once
 
 The worker never modifies the raw PLY or authored hotspot, source, and
 narration JSON files. It only adds generated package files and narration audio.
+
+## Object reconstruction
+
+Open `/reconstruct` with the web app and worker running against the same S3
+bucket. Enter the configured upload code and select 3 to 20 JPG or PNG photos or
+one MP4, MOV, M4V, or WebM video. The browser uploads the original video,
+and the worker extracts up to 20 JPEG frames using FFmpeg. The bucket CORS rules must allow
+`POST` and `GET` from the web app's origin.
+
+Capture a still, textured object from overlapping angles. A set of 15 to 20
+sharp photos or a steady video moving slowly around the object gives COLMAP
+more views to match. The worker runs CPU feature matching and reconstruction
+with PyCOLMAP, then uses Open3D ball pivoting to export a vertex-colored GLB
+mesh. No COLMAP executable or GPU is needed. Coverage and mesh quality depend
+on the capture. The status page shows the result and offers a GLB download.
+
+Existing photo jobs keep using their uploaded photos. To reprocess a specific
+old photo job, set its status to `uploaded`, preserving the rest of its metadata
+and all raw images, and run the worker once.

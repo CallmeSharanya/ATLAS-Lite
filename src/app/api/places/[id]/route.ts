@@ -11,7 +11,11 @@ export async function GET(
     const { id } = await params;
     const place = await getPlace(id);
     if (!place) throw new PlaceNotFoundError();
-    return NextResponse.json(publicPlace(place));
+    return NextResponse.json({
+      ...publicPlace(place),
+      source_type: place.source_type,
+      failure_hint: place.status === "failed" ? place.failure_hint : undefined,
+    });
   } catch (error) {
     if (error instanceof PlaceNotFoundError) {
       return NextResponse.json({ error: error.message }, { status: 404 });

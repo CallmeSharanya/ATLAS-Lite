@@ -24,7 +24,7 @@ function errorResponse(error: unknown) {
   console.error(error);
   if (isStorageConfigurationError(error)) {
     return NextResponse.json(
-      { error: "Storage is unavailable. Check AWS credentials, region, and bucket settings." },
+      { error: error instanceof Error ? error.message : "Storage configuration is missing." },
       { status: 503 }
     );
   }
@@ -36,7 +36,7 @@ export async function GET() {
     const places = await listPlaces();
     return NextResponse.json(
       places
-        .filter((place) => place.status !== "awaiting_upload")
+        .filter((place) => !["awaiting_upload", "awaiting_images"].includes(place.status))
         .map(publicPlace)
     );
   } catch (error) {

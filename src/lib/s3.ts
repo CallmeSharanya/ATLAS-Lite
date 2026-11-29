@@ -26,6 +26,7 @@ function getClient(): S3Client {
   if (!_s3) {
     _s3 = new S3Client({
       region: env.AWS_REGION,
+      followRegionRedirects: true,
       credentials: {
         accessKeyId: env.AWS_ACCESS_KEY_ID,
         secretAccessKey: env.AWS_SECRET_ACCESS_KEY,

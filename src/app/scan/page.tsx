@@ -118,6 +118,7 @@ export default function ScanPage() {
     <AtlasShell eyebrow="Preserve a place">
       <main className="mx-auto max-w-2xl px-5 py-10 sm:px-8">
         <Link href="/" className="text-sm font-bold text-[#1f5c4d]">← Back home</Link>
+        <Link href="/reconstruct" className="ml-5 text-sm font-bold text-[#1f5c4d] underline underline-offset-4">Create a 3D model from photos or video</Link>
         <div className="mt-8">
           <p className="text-sm font-bold uppercase tracking-[0.18em] text-[#c47a3a]">New scan</p>
           <h1 className="mt-3 text-4xl font-bold tracking-tight text-[#18382d]">Help someone see this place.</h1>

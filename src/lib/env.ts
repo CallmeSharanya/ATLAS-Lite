@@ -24,6 +24,16 @@ function optionalEnv(name: string, fallback: string): string {
   return value.trim();
 }
 
+export class EnvConfigurationError extends Error {
+  constructor(missing: string[]) {
+    super(
+      `Missing required environment variable(s): ${missing.join(", ")}. ` +
+        `Copy .env.example to .env.local and fill in the values.`
+    );
+    this.name = "EnvConfigurationError";
+  }
+}
+
 interface Env {
   AWS_REGION: string;
   AWS_ACCESS_KEY_ID: string;
@@ -53,10 +63,7 @@ function loadEnv(): Env {
     .map(([k]) => k);
 
   if (missing.length > 0) {
-    throw new Error(
-      `Missing required environment variable(s): ${missing.join(", ")}. ` +
-        `Copy .env.example to .env.local and fill in the values.`
-    );
+    throw new EnvConfigurationError(missing);
   }
 
   // --- Optional variables with defaults ---

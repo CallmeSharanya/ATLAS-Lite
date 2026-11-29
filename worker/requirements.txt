@@ -1,4 +1,9 @@
 boto3
+pycolmap==4.2.1
 plyfile
 gTTS
 python-dotenv
+open3d==0.19.0
+Pillow
+imageio-ffmpeg==0.6.0
+trimesh>=4,<5

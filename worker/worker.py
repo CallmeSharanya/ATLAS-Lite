@@ -9,6 +9,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import boto3
+import pycolmap
 from dotenv import load_dotenv
 from gtts import gTTS
 from plyfile import PlyData
@@ -33,6 +35,10 @@ RUNG_SETTINGS = (
     ("r3", 1.00, 3, 6),
 )
 NARRATION_RE = re.compile(r"^places/([^/]+)/content/narration/([^/.]+)\.([^/.]+)\.json$")
+
+
+class ReconstructionError(RuntimeError):
+    """A capture problem that can be shown to the uploader."""
 
 
 @dataclass(frozen=True)
@@ -135,6 +141,7 @@ class Worker:
                     meta,
                     "failed",
                     error=message,
+                    failure_hint=message if isinstance(error, ReconstructionError) else None,
                     failed_at=utc_now(),
                 )
                 traceback.print_exc()
@@ -149,21 +156,25 @@ class Worker:
         return started is not None and started < datetime.now(timezone.utc) - timedelta(minutes=30)
 
     def process_place(self, place_id: str, meta: dict[str, Any]) -> None:
-        processing = self.update_status(
+        meta = self.update_status(
             place_id,
             meta,
             "processing",
             started_at=utc_now(),
             worker_id=self.worker_id,
             error=None,
+            failure_hint=None,
         )
-        del processing
         with tempfile.TemporaryDirectory(prefix=f"atlas-{place_id}-") as folder:
             root = Path(folder)
+            if meta.get("source_type") in {"images", "video"}:
+                self.process_reconstruction(place_id, meta, root)
+                return
             ply_path = root / "scan.ply"
             self.s3.download_file(
                 self.config.bucket, f"places/{place_id}/raw/scan.ply", str(ply_path)
             )
+            normalize_ply_header(ply_path)
             validate_ply_header(ply_path)
             total_splats, source_sh_degree = read_ply_info(ply_path)
             ply_sha256 = sha256_file(ply_path)
@@ -203,6 +214,56 @@ class Worker:
             )
             logger.info("place=%s step=ready rungs=%s", place_id, len(rung_records))
 
+    def process_reconstruction(
+        self, place_id: str, meta: dict[str, Any], root: Path
+    ) -> None:
+        image_dir = root / "images"
+        image_dir.mkdir()
+        if meta.get("source_type") == "video":
+            source = root / "video"
+            self.s3.download_file(self.config.bucket, f"places/{place_id}/raw/video", str(source))
+            extract_video_frames(source, image_dir)
+        else:
+            self.prepare_photos(place_id, meta, image_dir)
+
+        mesh = root / "model.glb"
+        reconstruct_mesh(image_dir, root, mesh)
+        self.s3.upload_file(
+            str(mesh), self.config.bucket, f"places/{place_id}/pkg/{mesh.name}",
+            ExtraArgs={"ContentType": "model/gltf-binary"},
+        )
+        self.put_json(
+            f"places/{place_id}/pkg/manifest.json",
+            {"schema": 1, "place_id": place_id, "kind": "mesh",
+             "file": mesh.name, "built_at": utc_now()},
+        )
+        self.update_status(place_id, meta, "ready", ready_at=utc_now(), error=None)
+        logger.info("place=%s step=ready kind=mesh", place_id)
+
+    def prepare_photos(
+        self, place_id: str, meta: dict[str, Any], image_dir: Path
+    ) -> None:
+        from PIL import Image, ImageOps, UnidentifiedImageError
+
+        count = meta.get("image_count")
+        if not isinstance(count, int) or not 3 <= count <= 20:
+            raise ReconstructionError("Upload 3 to 20 photos or one video.")
+        source = image_dir.parent / "upload"
+        for index in range(count):
+            filename = f"{index:03d}.jpg"
+            self.s3.download_file(
+                self.config.bucket,
+                f"places/{place_id}/raw/images/{filename}",
+                str(source),
+            )
+            try:
+                with Image.open(source, formats=["JPEG", "PNG"]) as image:
+                    oriented = ImageOps.exif_transpose(image)
+                    oriented.thumbnail((2400, 2400))
+                    oriented.convert("RGB").save(image_dir / filename, quality=95)
+            except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as error:
+                raise ReconstructionError(f"Image {index + 1} could not be read. Use a valid JPG or PNG.") from error
+
     def build_rungs(
         self, ply_path: Path, work_dir: Path, total_splats: int, source_sh_degree: int
     ) -> list[dict[str, Any]]:
@@ -210,14 +271,42 @@ class Worker:
         previous_size = 0
         for rung_id, keep, requested_sh, min_memory in RUNG_SETTINGS:
             output = work_dir / f"{rung_id}.sog"
-            command = ["splat-transform"]
+            command = [get_transform_command()]
             if self.config.splat_cpu:
                 command.append("-g")
                 command.append("cpu")
             command.extend(["-w", str(ply_path)])
             if rung_id != "r3":
-                command.extend(["--decimate", str(max(1, int(total_splats * keep)))])
-            command.extend(["--filter-harmonics", str(min(requested_sh, source_sh_degree)), str(output)])
+                decimated = work_dir / f"{rung_id}.ply"
+                command.extend(
+                    [
+                        "--filter-harmonics",
+                        str(min(requested_sh, source_sh_degree)),
+                        "--decimate",
+                        str(max(1, int(total_splats * keep))),
+                        str(decimated),
+                    ]
+                )
+                subprocess.run(command, check=True)
+                command = [get_transform_command()]
+                if self.config.splat_cpu:
+                    command.extend(["-g", "cpu"])
+                command.extend(["-w", str(decimated)])
+                command.extend(
+                    [
+                        "--filter-harmonics",
+                        str(min(requested_sh, source_sh_degree)),
+                        str(output),
+                    ]
+                )
+            else:
+                command.extend(
+                    [
+                        "--filter-harmonics",
+                        str(min(requested_sh, source_sh_degree)),
+                        str(output),
+                    ]
+                )
             started = time.monotonic()
             logger.info("step=transform rung=%s", rung_id)
             subprocess.run(command, check=True)
@@ -304,6 +393,108 @@ class Worker:
             time.sleep(self.config.poll_seconds)
 
 
+def extract_video_frames(source: Path, image_dir: Path) -> None:
+    from imageio_ffmpeg import get_ffmpeg_exe
+
+    ffmpeg = [
+        get_ffmpeg_exe(), "-hide_banner", "-nostdin",
+        "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm",
+        "-threads", "4", "-i", str(source),
+    ]
+    try:
+        probe = subprocess.run(ffmpeg, capture_output=True, text=True, errors="replace", timeout=20)
+        duration = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", probe.stderr)
+        fps = 2.0
+        if duration:
+            hours, minutes, seconds = map(float, duration.groups())
+            total_seconds = hours * 3600 + minutes * 60 + seconds
+            if total_seconds < 1:
+                raise ReconstructionError("Choose a video at least one second long that shows several angles.")
+            fps = 20 / total_seconds
+        filters = (
+            f"fps={fps:.10f},"
+            "scale=w='min(1920,iw)':h='min(1920,ih)':"
+            "force_original_aspect_ratio=decrease:force_divisible_by=2"
+        )
+        result = subprocess.run(
+            [*ffmpeg, "-map", "0:V:0", "-an", "-sn", "-dn",
+             "-filter_threads", "2", "-vf", filters, "-frames:v", "20",
+             "-q:v", "2", "-start_number", "0", str(image_dir / "%03d.jpg")],
+            capture_output=True, text=True, errors="replace", timeout=180,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ReconstructionError("The video took too long to read. Try a shorter clip.") from error
+    if result.returncode != 0 or len(list(image_dir.glob("*.jpg"))) < 3:
+        logger.warning("Could not extract video frames: %s", result.stderr[-1500:])
+        raise ReconstructionError("Could not read enough frames from this video. Try a clip with several clear angles.")
+
+
+def reconstruct_mesh(image_dir: Path, root: Path, output: Path) -> None:
+    database = root / "database.db"
+    sparse = root / "sparse"
+    sparse.mkdir()
+    num_threads = min(4, os.cpu_count() or 1)
+    extraction = pycolmap.FeatureExtractionOptions()
+    extraction.num_threads = num_threads
+    pycolmap.extract_features(database, image_dir, extraction_options=extraction, device=pycolmap.Device.cpu)
+    matching = pycolmap.FeatureMatchingOptions()
+    matching.num_threads = num_threads
+    pycolmap.match_exhaustive(database, matching_options=matching, device=pycolmap.Device.cpu)
+    options = pycolmap.IncrementalPipelineOptions()
+    options.num_threads = num_threads
+    options.min_model_size = 3
+    options.mapper.init_min_tri_angle = 8.0
+    options.max_runtime_seconds = 900
+    reconstructions = pycolmap.incremental_mapping(database, image_dir, sparse, options)
+    candidates = [
+        candidate for candidate in reconstructions.values()
+        if candidate.num_reg_images() >= 3 and candidate.num_points3D() >= 50
+    ]
+    if not candidates:
+        raise ReconstructionError(
+            "Too few matching views. Try 15 to 20 sharp, overlapping photos or a slow video around a still object."
+        )
+    reconstruction = max(candidates, key=lambda candidate: candidate.num_points3D())
+    pointcloud = root / "points.ply"
+    reconstruction.export_PLY(pointcloud)
+    build_surface(pointcloud, output)
+
+
+def build_surface(pointcloud: Path, output: Path) -> None:
+    import numpy as np
+    import open3d as o3d
+    import trimesh
+
+    cloud = o3d.io.read_point_cloud(str(pointcloud), remove_nan_points=True, remove_infinite_points=True)
+    cloud, _ = cloud.remove_statistical_outlier(nb_neighbors=16, std_ratio=2.0)
+    if len(cloud.points) < 30:
+        raise ReconstructionError("Too few usable surface points. Capture more clear, overlapping angles.")
+    distances = np.asarray(cloud.compute_nearest_neighbor_distance())
+    distances = distances[distances > 0]
+    if not distances.size:
+        raise ReconstructionError("The capture did not contain enough distinct surface points.")
+    spacing = float(np.median(distances))
+    cloud.estimate_normals()
+    cloud.orient_normals_consistent_tangent_plane(12)
+    mesh = o3d.geometry.TriangleMesh.create_from_point_cloud_ball_pivoting(
+        cloud, o3d.utility.DoubleVector([1.5 * spacing, 3 * spacing, 5 * spacing])
+    )
+    mesh.remove_degenerate_triangles()
+    mesh.remove_unreferenced_vertices()
+    if len(mesh.triangles) < 20:
+        raise ReconstructionError("Could not build a surface. Move around the object and capture more overlapping views.")
+    mesh.compute_vertex_normals()
+    colors = np.uint8(np.rint(np.clip(np.asarray(mesh.vertex_colors), 0, 1) * 255))
+    surface = trimesh.Trimesh(
+        vertices=np.asarray(mesh.vertices),
+        faces=np.asarray(mesh.triangles),
+        vertex_normals=np.asarray(mesh.vertex_normals),
+        vertex_colors=colors,
+        process=False,
+    )
+    surface.export(str(output), file_type="glb", include_normals=True)
+
+
 def object_exists(s3: Any, bucket: str, key: str) -> bool:
     try:
         s3.head_object(Bucket=bucket, Key=key)
@@ -322,6 +513,21 @@ def validate_ply_header(path: Path) -> None:
         raise ValueError("PLY header must begin with 'ply'")
     if not any(line.startswith("element vertex ") for line in lines):
         raise ValueError("PLY header is missing an element vertex declaration")
+
+
+def normalize_ply_header(path: Path) -> None:
+    raw = path.read_bytes()
+    header_end = raw.find(b"end_header")
+    if header_end < 0:
+        return
+    header_end = raw.find(b"\n", header_end)
+    if header_end < 0:
+        return
+
+    header = raw[: header_end + 1].decode("ascii", errors="strict")
+    normalized = re.sub(r"(?m)^property\s+f(\s+)", r"property float\1", header)
+    if normalized != header:
+        path.write_bytes(normalized.encode("ascii") + raw[header_end + 1 :])
 
 
 def read_ply_info(path: Path) -> tuple[int, int]:
@@ -349,13 +555,28 @@ def sha256_file(path: Path) -> str:
 
 
 def get_transform_version() -> str:
+    command = get_transform_command()
     result = subprocess.run(
-        ["splat-transform", "--version"],
+        [command, "--version"],
         check=True,
         capture_output=True,
         text=True,
     )
     return (result.stdout or result.stderr).strip()
+
+
+def get_transform_command() -> str:
+    command = shutil.which("splat-transform")
+    if command:
+        return command
+    if platform.system() == "Windows":
+        command = shutil.which("splat-transform.cmd")
+        if command:
+            return command
+    raise RuntimeError(
+        "The splat-transform CLI was not found on PATH. "
+        "Install it with: npm install --global @playcanvas/splat-transform"
+    )
 
 
 def utc_now() -> str:
