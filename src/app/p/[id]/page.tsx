@@ -5,6 +5,8 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { AtlasShell, StatusNotice } from "@/components/AtlasShell";
 import SplatViewer from "@/components/SplatViewer";
+import RefineModel from "@/components/RefineModel";
+import type { ReconstructionSide } from "@/lib/refinements";
 import PointCloudViewer from "@/components/PointCloudViewer";
 
 type Place = {
@@ -13,6 +15,11 @@ type Place = {
   status: "awaiting_upload" | "awaiting_images" | "uploaded" | "processing" | "ready" | "failed";
   source_type?: "ply" | "images" | "video";
   failure_hint?: string;
+  ready_at?: string;
+  pending_side?: ReconstructionSide;
+  rebuilding?: boolean;
+  refinements?: { side: ReconstructionSide; count: number }[];
+  refinement_error?: string;
   orientation_euler_deg?: [number, number, number];
 };
 
@@ -26,8 +33,10 @@ export default function PlaceStatusPage() {
   const { id } = useParams<{ id: string }>();
   const [place, setPlace] = useState<Place | null>(null);
   const [error, setError] = useState("");
-  const [viewer, setViewer] = useState<{ url: string; downloadUrl?: string; kind: "splat" | "pointcloud" | "mesh"; orientation_euler_deg: [number, number, number] } | null>(null);
+  const [viewer, setViewer] = useState<{ sceneId: string; revision?: string; url: string; downloadUrl?: string; quality?: "dense" | "sparse" | "silhouette"; kind: "splat" | "pointcloud" | "mesh"; orientation_euler_deg: [number, number, number] } | null>(null);
 
+  const currentViewer = viewer?.sceneId === id ? viewer : null;
+  const [side, setSide] = useState<ReconstructionSide | null>(null);
   const [viewerError, setViewerError] = useState("");
   const [viewerAttempt, setViewerAttempt] = useState(0);
 
@@ -37,27 +46,35 @@ export default function PlaceStatusPage() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not load this place.");
       setPlace(data);
-      if (data.status !== "ready") setViewer(null);
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not load this place.");
     }
   }, [id]);
 
+  const placeId = place?.id;
+  const status = place?.status;
+  const pendingUpdate = Boolean(place?.pending_side || place?.rebuilding);
+  const revision = place?.ready_at;
+
   useEffect(() => {
-    if (place?.status !== "ready" || viewer) return;
+    if (placeId !== id || (status !== "ready" && !pendingUpdate)) return;
+    if (currentViewer && currentViewer.revision === revision) return;
     const controller = new AbortController();
     fetch(`/api/places/${id}/viewer`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Could not load the 3D viewer.");
-        if (!controller.signal.aborted) setViewer(data);
+        if (!controller.signal.aborted) {
+          setViewer({ ...data, revision, sceneId: id });
+          setViewerError("");
+        }
       })
       .catch((reason) => {
         if (!controller.signal.aborted) setViewerError(reason instanceof Error ? reason.message : "Could not load the 3D viewer.");
       });
     return () => controller.abort();
-  }, [id, place?.status, viewer, viewerAttempt]);
+  }, [id, placeId, status, pendingUpdate, revision, currentViewer, viewerAttempt]);
 
   useEffect(() => {
     void loadPlace();
@@ -97,16 +114,21 @@ export default function PlaceStatusPage() {
                     );
                   })}
                 </div>
-                {place.status === "ready" ? (
+                {(place.status === "ready" || pendingUpdate) ? (
                   <div className="mt-8">
-                    <p className="mb-3 font-bold text-[#1f5c4d]">Ready to explore</p>
-                    {viewer?.downloadUrl && <a href={viewer.downloadUrl} className="mb-3 inline-block text-sm font-bold text-[#1f5c4d] underline">Download GLB model</a>}
+                    <p className="mb-3 font-bold text-[#1f5c4d]">{place.pending_side ? "Updating the " + place.pending_side.toLowerCase() + " side" : place.rebuilding ? "Rebuilding model" : "Ready to explore"}</p>
+                    {pendingUpdate && <p className="mb-3 text-sm text-[#5f7167]" role="status">You can explore the current model while the update is processing.</p>}
+                    {place.refinement_error && <div className="mb-3"><StatusNotice>{place.refinement_error}</StatusNotice></div>}
+                    {currentViewer?.quality === "sparse" && <p className="mb-3 text-sm text-[#5f7167]">Only part of the surface could be recovered. Add sharper, overlapping photos of the sides that need more detail.</p>}
+                    {currentViewer?.quality === "silhouette" && <p className="mb-3 text-sm text-[#5f7167]">The visible outlines guide this model. Fine folds and hidden surfaces may be approximate.</p>}
+                    {currentViewer?.downloadUrl && <a href={currentViewer.downloadUrl} className="mb-3 inline-block text-sm font-bold text-[#1f5c4d] underline">Download GLB model</a>}
                     {viewerError && <div className="mb-4"><StatusNotice>{viewerError}</StatusNotice><button className="mt-2 underline" onClick={() => { setViewerError(""); setViewerAttempt((attempt) => attempt + 1); }}>Retry viewer</button></div>}
                     <div className="h-[min(70vh,600px)] min-h-[360px] overflow-hidden rounded-2xl">
-                      {viewer ? viewer.kind === "pointcloud" ? <PointCloudViewer url={viewer.url} /> : <SplatViewer url={viewer.url} kind={viewer.kind} orientation_euler_deg={viewer.orientation_euler_deg} /> : <div className="grid h-full place-items-center bg-slate-900 text-white">Loading 3D viewer…</div>}
+                      {currentViewer ? currentViewer.kind === "pointcloud" ? <PointCloudViewer url={currentViewer.url} /> : <SplatViewer url={currentViewer.url} kind={currentViewer.kind} viewSide={side} orientation_euler_deg={currentViewer.orientation_euler_deg} /> : <div className="grid h-full place-items-center bg-slate-900 text-white">Loading 3D viewer…</div>}
                     </div>
+                    {reconstruction && place.status === "ready" && currentViewer && <RefineModel id={id} side={side} onSide={setSide} previous={place.refinements ?? []} onQueued={loadPlace} />}
                   </div>
-                ) : <p className="mt-8 border-t border-[#edf1ed] pt-5 text-sm text-[#6d7f73]">This page checks for updates every 5 seconds.</p>}
+                ) : <p className="mt-8 border-t border-[#edf1ed] pt-5 text-sm text-[#6d7f73]">{reconstruction ? "Reconstruction can take several minutes. This page checks for updates automatically." : "This page checks for updates every 5 seconds."}</p>}
               </section>
             )}
           </>

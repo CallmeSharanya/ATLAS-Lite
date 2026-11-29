@@ -1,6 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { ReconstructionSide } from "@/lib/refinements";
+
+const sideDirections: Record<ReconstructionSide, [number, number, number]> = {
+  Front: [0, 0, 1],
+  Right: [1, 0, 0],
+  Back: [0, 0, -1],
+  Left: [-1, 0, 0],
+  Top: [0, 1, 0.001],
+  Bottom: [0, -1, 0.001],
+};
 
 const ZERO_ORIENTATION: [number, number, number] = [0, 0, 0];
 
@@ -8,6 +18,7 @@ export type SplatViewerProps = {
   /** Direct URL of a SOG scene or GLB mesh. */
   url: string;
   kind?: "splat" | "mesh";
+  viewSide?: ReconstructionSide | null;
   /** Rotation applied to the splat entity, in degrees. */
   orientation_euler_deg?: [number, number, number];
   className?: string;
@@ -31,15 +42,21 @@ function fileNameFromUrl(url: string): string {
 export default function SplatViewer({
   url,
   kind = "splat",
+  viewSide,
   orientation_euler_deg = ZERO_ORIENTATION,
   className,
 }: SplatViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const selectSide = useRef<((side: ReconstructionSide) => void) | null>(null);
   const [loadMs, setLoadMs] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [rotX, rotY, rotZ] = orientation_euler_deg;
+
+  useEffect(() => {
+    if (viewSide && loadMs !== null) selectSide.current?.(viewSide);
+  }, [viewSide, loadMs]);
 
   useEffect(() => {
     let disposed = false;
@@ -76,7 +93,7 @@ export default function SplatViewer({
 
         const camera = new pc.Entity("camera");
         camera.addComponent("camera", {
-          clearColor: new pc.Color(0.05, 0.06, 0.08),
+          clearColor: kind === "mesh" ? new pc.Color(0.75, 0.78, 0.77) : new pc.Color(0.05, 0.06, 0.08),
           farClip: 100000,
         });
         camera.setPosition(0, 0, 5);
@@ -116,13 +133,16 @@ export default function SplatViewer({
                 if (instance.material instanceof pc.StandardMaterial) {
                   instance.material.cull = pc.CULLFACE_NONE;
                   instance.material.twoSidedLighting = true;
+                  instance.material.useMetalness = true;
+                  instance.material.metalness = 0;
+                  instance.material.useSkybox = false;
                   instance.material.update();
                 }
               }
             }
-            currentApp.scene.ambientLight = new pc.Color(0.55, 0.55, 0.55);
+            currentApp.scene.ambientLight = new pc.Color(0.82, 0.82, 0.82);
             const light = new pc.Entity("light");
-            light.addComponent("light", { type: "directional", intensity: 1.2 });
+            light.addComponent("light", { type: "directional", intensity: 0.65 });
             light.setEulerAngles(45, 30, 0);
             camera.addChild(light);
           }
@@ -151,7 +171,7 @@ export default function SplatViewer({
           camera.lookAt(worldCenter);
 
           camera.addComponent("script");
-          camera.script?.create(CameraControls, {
+          const controls = camera.script?.create(CameraControls, {
             properties: {
               focusPoint: worldCenter.clone(),
               enableFly: false,
@@ -159,6 +179,10 @@ export default function SplatViewer({
             },
           });
 
+          selectSide.current = (side) => {
+            const position = new pc.Vec3(...sideDirections[side]).normalize().mulScalar(distance).add(worldCenter);
+            controls?.reset(worldCenter, position);
+          };
           setLoadMs(performance.now() - started);
           setLoading(false);
         });
@@ -186,6 +210,7 @@ export default function SplatViewer({
     return () => {
       disposed = true;
       resizeObserver?.disconnect();
+      selectSide.current = null;
       try {
         asset?.unload();
         if (asset && app) app.assets.remove(asset);

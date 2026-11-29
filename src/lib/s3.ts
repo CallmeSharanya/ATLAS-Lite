@@ -47,13 +47,17 @@ function getBucket(): string {
  * Returns null if the key does not exist (NoSuchKey).
  */
 export async function getJson<T = unknown>(key: string): Promise<T | null> {
+  return (await getJsonWithEtag<T>(key))?.value ?? null;
+}
+
+export async function getJsonWithEtag<T>(key: string): Promise<{ value: T; etag?: string } | null> {
   try {
     const res = await getClient().send(
       new GetObjectCommand({ Bucket: getBucket(), Key: key })
     );
     const body = await res.Body?.transformToString("utf-8");
     if (!body) return null;
-    return JSON.parse(body) as T;
+    return { value: JSON.parse(body) as T, etag: res.ETag };
   } catch (err: unknown) {
     if (isNoSuchKey(err)) return null;
     throw err;
@@ -63,12 +67,13 @@ export async function getJson<T = unknown>(key: string): Promise<T | null> {
 /**
  * Write a JSON object to S3.
  */
-export async function putJson(key: string, obj: unknown): Promise<void> {
+export async function putJson(key: string, obj: unknown, etag?: string): Promise<void> {
   await getClient().send(
     new PutObjectCommand({
       Bucket: getBucket(),
       Key: key,
       Body: JSON.stringify(obj, null, 2),
+      IfMatch: etag,
       ContentType: "application/json",
     })
   );

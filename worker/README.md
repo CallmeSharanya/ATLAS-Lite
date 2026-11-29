@@ -87,16 +87,35 @@ narration JSON files. It only adds generated package files and narration audio.
 Open `/reconstruct` with the web app and worker running against the same S3
 bucket. Enter the configured upload code and select 3 to 20 JPG or PNG photos or
 one MP4, MOV, M4V, or WebM video. The browser uploads the original video,
-and the worker extracts up to 20 JPEG frames using FFmpeg. The bucket CORS rules must allow
+and the worker extracts up to 60 JPEG frames using FFmpeg and drops near-duplicates. The bucket CORS rules must allow
 `POST` and `GET` from the web app's origin.
 
 Capture a still, textured object from overlapping angles. A set of 15 to 20
 sharp photos or a steady video moving slowly around the object gives COLMAP
 more views to match. The worker runs CPU feature matching and reconstruction
-with PyCOLMAP, then uses Open3D ball pivoting to export a vertex-colored GLB
-mesh. No COLMAP executable or GPU is needed. Coverage and mesh quality depend
-on the capture. The status page shows the result and offers a GLB download.
+with PyCOLMAP, then compares overlapping views with OpenCV to estimate surface
+depth. It keeps depth samples supported by multiple image pairs and uses Open3D
+to build a vertex-colored GLB mesh. Dense jobs use screened Poisson to bridge
+small holes, then trim geometry far from measured points. Jobs with too little consistent depth use
+the matched feature points for a lower-detail model. No COLMAP executable or GPU is needed. Coverage and mesh quality depend
+on the capture. For object captures with enough angles, the worker also runs local IS-Net
+foreground segmentation and builds a continuous outer surface from overlapping
+silhouettes. It uses stereo reconstruction when silhouettes provide insufficient
+coverage. The first object job downloads verified model weights into
+`worker/.models` (override with `ATLAS_MODEL_DIR`). Frames are processed locally.
+The status page shows the result and offers a GLB download.
 
 Existing photo jobs keep using their uploaded photos. To reprocess a specific
-old photo job, set its status to `uploaded`, preserving the rest of its metadata
-and all raw images, and run the worker once.
+old photo or video job, set its status to `uploaded`, preserving the rest of its metadata
+and the original upload, and run the worker once.
+
+## Adding views to a model
+
+Open a finished photo or video model, choose a side, and upload one to five
+overlapping JPG or PNG photos. Each update uses the original capture, previously
+accepted photos, and the new batch. The current GLB stays available until the
+worker publishes the replacement. When the new photos cannot be matched, the
+worker keeps the current model and reports the problem on its status page.
+
+Use **Rebuild with existing photos or video** to run the current reconstruction
+on a finished model while keeping its link and accepted photos.

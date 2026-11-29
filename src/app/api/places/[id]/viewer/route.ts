@@ -14,12 +14,12 @@ export async function GET(
     const { id } = await params;
     const place = await getPlace(id);
     if (!place) throw new PlaceNotFoundError();
-    if (place.status !== "ready") {
+    if (place.status !== "ready" && !place.pending_refinement) {
       return NextResponse.json({ error: "This place is not ready to view yet." }, { status: 409 });
     }
 
-    const manifest = await getJson<{ kind?: string; file?: string; rungs?: Array<{ file?: string }> }>(
-      `places/${id}/pkg/manifest.json`
+    const manifest = await getJson<{ kind?: string; quality?: "dense" | "sparse" | "silhouette"; file?: string; rungs?: Array<{ file?: string }> }>(
+      `places/${id}/pkg/${place.manifest_file ?? "manifest.json"}`
     );
     const kind = manifest?.kind === "mesh" || manifest?.kind === "pointcloud" ? manifest.kind : "splat";
     const file = kind === "splat" ? manifest?.rungs?.at(-1)?.file : manifest?.file;
@@ -43,6 +43,7 @@ export async function GET(
       url,
       downloadUrl,
       kind,
+      quality: kind === "mesh" ? manifest?.quality : undefined,
       orientation_euler_deg: place.orientation_euler_deg ?? [0, 0, 0],
     });
   } catch (error) {

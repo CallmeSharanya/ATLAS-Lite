@@ -1,3 +1,4 @@
+import type { Refinement } from "./refinements";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { env, EnvConfigurationError } from "./env";
@@ -29,6 +30,7 @@ export type PlaceMeta = {
   created_at: string;
   uploaded_at?: string;
   ready_at?: string;
+  manifest_file?: string;
   raw_bytes?: number;
   orientation_euler_deg?: [number, number, number];
   error?: string | null;
@@ -36,6 +38,9 @@ export type PlaceMeta = {
   image_count?: number;
   object_reconstruction?: boolean;
   failure_hint?: string;
+  refinements?: Refinement[];
+  pending_refinement?: Refinement | { id: string; count: 0; side?: never } | null;
+  refinement_error?: string | null;
 };
 
 export type PublicPlace = Pick<

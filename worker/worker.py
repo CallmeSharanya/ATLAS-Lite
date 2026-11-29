@@ -136,14 +136,20 @@ class Worker:
             except Exception as error:
                 message = str(error).strip().replace("\n", " ")[:500] or "Unknown worker error"
                 logger.error("place=%s step=failed error=%s", place_id, message)
-                self.update_status(
-                    place_id,
-                    meta,
-                    "failed",
-                    error=message,
-                    failure_hint=message if isinstance(error, ReconstructionError) else None,
-                    failed_at=utc_now(),
-                )
+                if meta.get("pending_refinement"):
+                    hint = message if isinstance(error, ReconstructionError) else "Could not update this side. Try uploading again."
+                    self.update_status(
+                        place_id, meta, "ready", pending_refinement=None, refinement_error=hint,
+                    )
+                else:
+                    self.update_status(
+                        place_id,
+                        meta,
+                        "failed",
+                        error=message,
+                        failure_hint=message if isinstance(error, ReconstructionError) else None,
+                        failed_at=utc_now(),
+                    )
                 traceback.print_exc()
 
     def should_process(self, meta: dict[str, Any]) -> bool:
@@ -226,43 +232,71 @@ class Worker:
         else:
             self.prepare_photos(place_id, meta, image_dir)
 
-        mesh = root / "model.glb"
-        reconstruct_mesh(image_dir, root, mesh)
+        previous = meta.get("refinements") or []
+        pending = meta.get("pending_refinement")
+        batches = [*previous, pending] if pending and pending["count"] else previous
+        for batch in batches:
+            for index in range(batch["count"]):
+                filename = f"{index:03d}.jpg"
+                self.download_photo(
+                    f"places/{place_id}/raw/refinements/{batch['id']}/{filename}",
+                    image_dir / f"refine-{batch['id']}-{filename}",
+                )
+
+        previous_manifest_name = meta.get("manifest_file") or "manifest.json"
+        previous_manifest = self.get_json(f"places/{place_id}/pkg/{previous_manifest_name}") if pending else None
+        manifest_name = f"manifest-{pending['id']}.json" if pending else previous_manifest_name
+        previous_manifest = previous_manifest if isinstance(previous_manifest, dict) else {}
+        mesh = root / (f"model-{pending['id']}.glb" if pending else "model.glb")
+        quality, poses = reconstruct_mesh(
+            image_dir, root, mesh, pending,
+            focus_object=bool(meta.get("object_reconstruction") or meta.get("source_type") == "video"),
+            video_source=meta.get("source_type") == "video",
+        )
+        if pending and previous_manifest.get("quality") in {"dense", "silhouette"} and quality == "sparse":
+            raise ReconstructionError(
+                "This capture did not support a detailed update. Try photos that overlap more of the existing model."
+            )
+        sampling = 60 if meta.get("source_type") == "video" else None
+        if pending and previous_manifest.get("camera_centers") and previous_manifest.get("video_frame_budget") == sampling:
+            poses = align_model(mesh, poses, previous_manifest["camera_centers"])
         self.s3.upload_file(
             str(mesh), self.config.bucket, f"places/{place_id}/pkg/{mesh.name}",
             ExtraArgs={"ContentType": "model/gltf-binary"},
         )
         self.put_json(
-            f"places/{place_id}/pkg/manifest.json",
-            {"schema": 1, "place_id": place_id, "kind": "mesh",
-             "file": mesh.name, "built_at": utc_now()},
+            f"places/{place_id}/pkg/{manifest_name}",
+            {"schema": 1, "place_id": place_id, "kind": "mesh", "file": mesh.name,
+             "quality": quality, "camera_centers": poses, "video_frame_budget": sampling, "built_at": utc_now()},
         )
-        self.update_status(place_id, meta, "ready", ready_at=utc_now(), error=None)
+        self.update_status(
+            place_id, meta, "ready", ready_at=utc_now(), error=None,
+            manifest_file=manifest_name, refinements=batches, pending_refinement=None, refinement_error=None,
+        )
         logger.info("place=%s step=ready kind=mesh", place_id)
 
     def prepare_photos(
         self, place_id: str, meta: dict[str, Any], image_dir: Path
     ) -> None:
-        from PIL import Image, ImageOps, UnidentifiedImageError
-
         count = meta.get("image_count")
         if not isinstance(count, int) or not 3 <= count <= 20:
             raise ReconstructionError("Upload 3 to 20 photos or one video.")
-        source = image_dir.parent / "upload"
         for index in range(count):
             filename = f"{index:03d}.jpg"
-            self.s3.download_file(
-                self.config.bucket,
-                f"places/{place_id}/raw/images/{filename}",
-                str(source),
-            )
-            try:
-                with Image.open(source, formats=["JPEG", "PNG"]) as image:
-                    oriented = ImageOps.exif_transpose(image)
-                    oriented.thumbnail((2400, 2400))
-                    oriented.convert("RGB").save(image_dir / filename, quality=95)
-            except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as error:
-                raise ReconstructionError(f"Image {index + 1} could not be read. Use a valid JPG or PNG.") from error
+            self.download_photo(f"places/{place_id}/raw/images/{filename}", image_dir / filename)
+
+    def download_photo(self, key: str, output: Path) -> None:
+        from PIL import Image, ImageOps, UnidentifiedImageError
+
+        source = output.parent.parent / "upload"
+        self.s3.download_file(self.config.bucket, key, str(source))
+        try:
+            with Image.open(source, formats=["JPEG", "PNG"]) as image:
+                oriented = ImageOps.exif_transpose(image)
+                oriented.thumbnail((2400, 2400))
+                oriented.convert("RGB").save(output, quality=95)
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as error:
+            raise ReconstructionError("One photo could not be read. Use valid JPG or PNG files.") from error
 
     def build_rungs(
         self, ply_path: Path, work_dir: Path, total_splats: int, source_sh_degree: int
@@ -404,21 +438,21 @@ def extract_video_frames(source: Path, image_dir: Path) -> None:
     try:
         probe = subprocess.run(ffmpeg, capture_output=True, text=True, errors="replace", timeout=20)
         duration = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", probe.stderr)
-        fps = 2.0
+        fps = 3.0
         if duration:
             hours, minutes, seconds = map(float, duration.groups())
             total_seconds = hours * 3600 + minutes * 60 + seconds
             if total_seconds < 1:
                 raise ReconstructionError("Choose a video at least one second long that shows several angles.")
-            fps = 20 / total_seconds
+            fps = 60 / total_seconds
         filters = (
             f"fps={fps:.10f},"
             "scale=w='min(1920,iw)':h='min(1920,ih)':"
-            "force_original_aspect_ratio=decrease:force_divisible_by=2"
+            "force_original_aspect_ratio=decrease:force_divisible_by=2,mpdecimate"
         )
         result = subprocess.run(
             [*ffmpeg, "-map", "0:V:0", "-an", "-sn", "-dn",
-             "-filter_threads", "2", "-vf", filters, "-frames:v", "20",
+             "-filter_threads", "2", "-vf", filters, "-frames:v", "60", "-fps_mode", "vfr",
              "-q:v", "2", "-start_number", "0", str(image_dir / "%03d.jpg")],
             capture_output=True, text=True, errors="replace", timeout=180,
         )
@@ -429,14 +463,30 @@ def extract_video_frames(source: Path, image_dir: Path) -> None:
         raise ReconstructionError("Could not read enough frames from this video. Try a clip with several clear angles.")
 
 
-def reconstruct_mesh(image_dir: Path, root: Path, output: Path) -> None:
+def reconstruct_mesh(
+    image_dir: Path, root: Path, output: Path, pending: dict[str, Any] | None = None,
+    *, focus_object: bool = False, video_source: bool = False,
+) -> tuple[str, dict[str, list[float]]]:
+    from dense_stereo import densify, prepare_stereo
     database = root / "database.db"
     sparse = root / "sparse"
     sparse.mkdir()
     num_threads = min(4, os.cpu_count() or 1)
     extraction = pycolmap.FeatureExtractionOptions()
     extraction.num_threads = num_threads
-    pycolmap.extract_features(database, image_dir, extraction_options=extraction, device=pycolmap.Device.cpu)
+    frames = sorted(path.name for path in image_dir.glob("*.jpg"))
+    video_frames = [name for name in frames if not name.startswith("refine-")] if video_source else []
+    if video_frames:
+        pycolmap.extract_features(
+            database, image_dir, image_names=video_frames, camera_mode=pycolmap.CameraMode.SINGLE,
+            extraction_options=extraction, device=pycolmap.Device.cpu,
+        )
+    stills = [name for name in frames if name not in video_frames]
+    if stills:
+        pycolmap.extract_features(
+            database, image_dir, image_names=stills,
+            extraction_options=extraction, device=pycolmap.Device.cpu,
+        )
     matching = pycolmap.FeatureMatchingOptions()
     matching.num_threads = num_threads
     pycolmap.match_exhaustive(database, matching_options=matching, device=pycolmap.Device.cpu)
@@ -454,13 +504,82 @@ def reconstruct_mesh(image_dir: Path, root: Path, output: Path) -> None:
         raise ReconstructionError(
             "Too few matching views. Try 15 to 20 sharp, overlapping photos or a slow video around a still object."
         )
-    reconstruction = max(candidates, key=lambda candidate: candidate.num_points3D())
+    reconstruction = max(
+        candidates, key=lambda candidate: (candidate.num_reg_images(), candidate.num_points3D())
+    )
+    registered = [reconstruction.images[key] for key in reconstruction.reg_image_ids()]
+    poses = {view.name: view.projection_center().tolist() for view in registered}
+    prefix = f"refine-{pending['id']}-" if pending and pending["count"] else None
+    if prefix:
+        old_views = sum(not name.startswith(prefix) for name in poses)
+        if old_views < 3 or old_views == len(poses):
+            raise ReconstructionError(
+                "The photos did not match the existing model. Include part of a side you already captured."
+            )
+    if focus_object:
+        from object_surface import reconstruct_object
+
+        workspace = prepare_stereo(reconstruction, image_dir, root)
+        try:
+            transform = reconstruct_object(workspace, output, preferred_prefix=prefix)
+            if transform is not None:
+                import numpy as np
+
+                return "silhouette", {
+                    name: (transform[:3, :3] @ np.asarray(center) + transform[:3, 3]).tolist()
+                    for name, center in poses.items()
+                }
+        except (OSError, RuntimeError, ValueError) as error:
+            logger.warning("step=object_surface_fallback reason=%s", error)
+    dense_cloud = root / "dense.ply"
+    count = densify(reconstruction, image_dir, root, dense_cloud, preferred_prefix=prefix or "refine-")
+    if count:
+        logger.info("step=dense_stereo points=%s", count)
+        try:
+            build_surface(dense_cloud, output, dense=True)
+            return "dense", poses
+        except ReconstructionError as error:
+            logger.info("step=dense_surface_fallback reason=%s", error)
+    logger.info("step=sparse_surface_fallback registered_views=%s", reconstruction.num_reg_images())
     pointcloud = root / "points.ply"
     reconstruction.export_PLY(pointcloud)
     build_surface(pointcloud, output)
+    return "sparse", poses
 
 
-def build_surface(pointcloud: Path, output: Path) -> None:
+def align_model(
+    mesh: Path, poses: dict[str, list[float]], previous: dict[str, list[float]],
+) -> dict[str, list[float]]:
+    import numpy as np
+    import trimesh
+
+    common = sorted(poses.keys() & previous.keys())
+    if len(common) < 3:
+        return poses
+    source = np.array([poses[name] for name in common])
+    target = np.array([previous[name] for name in common])
+    source_center, target_center = source.mean(axis=0), target.mean(axis=0)
+    source -= source_center
+    target -= target_center
+    if min(np.linalg.matrix_rank(source), np.linalg.matrix_rank(target)) < 2:
+        return poses
+    left, _, right = np.linalg.svd(source.T @ target)
+    sign = np.eye(3)
+    sign[2, 2] = np.linalg.det(left @ right)
+    rotation = left @ sign @ right
+    scale = np.sum((source @ rotation) * target) / np.sum(source ** 2)
+    if not np.isfinite(scale) or scale <= 0:
+        return poses
+    translation = target_center - scale * source_center @ rotation
+    transform = np.eye(4)
+    transform[:3, :3] = scale * rotation.T
+    transform[:3, 3] = translation
+    scene = trimesh.load_scene(mesh)
+    scene.apply_transform(transform).export(str(mesh), file_type="glb")
+    return {name: (scale * np.array(center) @ rotation + translation).tolist() for name, center in poses.items()}
+
+
+def build_surface(pointcloud: Path, output: Path, *, dense: bool = False) -> None:
     import numpy as np
     import open3d as o3d
     import trimesh
@@ -476,9 +595,25 @@ def build_surface(pointcloud: Path, output: Path) -> None:
     spacing = float(np.median(distances))
     cloud.estimate_normals()
     cloud.orient_normals_consistent_tangent_plane(12)
-    mesh = o3d.geometry.TriangleMesh.create_from_point_cloud_ball_pivoting(
-        cloud, o3d.utility.DoubleVector([1.5 * spacing, 3 * spacing, 5 * spacing])
-    )
+    mesh = None
+    if dense:
+        try:
+            surface, _ = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(
+                cloud, depth=8, n_threads=4,
+            )
+            vertices = o3d.geometry.PointCloud(surface.vertices)
+            support_distance = np.asarray(vertices.compute_point_cloud_distance(cloud))
+            # Bridge small holes. Trim surfaces extrapolated far from measured points.
+            max_gap = max(6 * spacing, np.linalg.norm(cloud.get_max_bound() - cloud.get_min_bound()) / 110)
+            surface.remove_vertices_by_mask(support_distance > max_gap)
+            if len(surface.triangles) >= 20:
+                mesh = surface
+        except RuntimeError:
+            logger.warning("Screened Poisson failed; trying ball pivoting", exc_info=True)
+    if mesh is None:
+        mesh = o3d.geometry.TriangleMesh.create_from_point_cloud_ball_pivoting(
+            cloud, o3d.utility.DoubleVector([1.5 * spacing, 3 * spacing, 5 * spacing])
+        )
     mesh.remove_degenerate_triangles()
     mesh.remove_unreferenced_vertices()
     if len(mesh.triangles) < 20:
