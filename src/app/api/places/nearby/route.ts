@@ -50,7 +50,7 @@ export async function GET(request: Request) {
     console.error(error);
     if (isStorageConfigurationError(error)) {
       return NextResponse.json(
-        { error: "Storage is unavailable. Check AWS credentials, region, and bucket settings." },
+        { error: error instanceof Error ? error.message : "Storage configuration is missing." },
         { status: 503 }
       );
     }

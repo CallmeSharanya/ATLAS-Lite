@@ -6,18 +6,25 @@
 
 import { useRouter } from "next/navigation";
 
-export interface Place {
+export interface PlaceSummary {
   id: string;
   name: string;
-  description: string;
   lat: number;
   lng: number;
   status: string;
+  description?: string;
+  category?: string;
+  image?: string;
+  rating?: number;
+  distance_m?: number;
+}
+
+export type Place = PlaceSummary & {
+  description: string;
   category: string;
   image: string;
   rating: number;
-  distance_m?: number;
-}
+};
 
 const CATEGORY_GRADIENTS: Record<string, string> = {
   temples:   "from-[#B85C3A] to-[#D4A843]",
@@ -38,27 +45,29 @@ const CATEGORY_ICONS: Record<string, string> = {
 };
 
 interface PlaceCardProps {
-  place: Place;
+  place: PlaceSummary;
   variant?: "horizontal" | "grid";
   className?: string;
   style?: React.CSSProperties;
 }
 
-export default function PlaceCard({
+export function PlaceCard({
   place,
   variant = "horizontal",
   className = "",
   style,
 }: PlaceCardProps) {
   const router = useRouter();
+  const description = place.description || "A community-preserved heritage place.";
+  const category = place.category || "heritage";
 
   const handleClick = () => {
     router.push(`/p/${place.id}`);
   };
 
   const gradient =
-    CATEGORY_GRADIENTS[place.category] || "from-[#292524] to-[#44403C]";
-  const icon = CATEGORY_ICONS[place.category] || "📍";
+    CATEGORY_GRADIENTS[category] || "from-[#292524] to-[#44403C]";
+  const icon = CATEGORY_ICONS[category] || "📍";
 
   if (variant === "grid") {
     return (
@@ -86,16 +95,16 @@ export default function PlaceCard({
           <span className="absolute top-3 left-3 glass-light text-[11px] font-medium 
             text-text-primary px-2.5 py-1 rounded-full flex items-center gap-1">
             <span className="text-sm">{icon}</span>
-            {place.category}
+            {category}
           </span>
           {/* Rating */}
-          <span className="absolute top-3 right-3 glass-light text-[11px] font-semibold 
+          {place.rating !== undefined && <span className="absolute top-3 right-3 glass-light text-[11px] font-semibold
             text-gold-light px-2 py-1 rounded-full flex items-center gap-1">
             <svg className="w-3 h-3 text-gold" fill="currentColor" viewBox="0 0 20 20">
               <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
             </svg>
             {place.rating}
-          </span>
+          </span>}
         </div>
         {/* Text */}
         <div className="p-3.5">
@@ -103,7 +112,7 @@ export default function PlaceCard({
             {place.name}
           </h3>
           <p className="text-[12px] text-text-muted leading-relaxed line-clamp-2">
-            {place.description}
+            {description}
           </p>
           {place.distance_m !== undefined && (
             <span className="mt-2 inline-flex items-center gap-1 text-[11px] text-terracotta-light font-medium">
@@ -146,13 +155,13 @@ export default function PlaceCard({
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-bg-deep/90 via-bg-deep/20 to-transparent" />
         {/* Rating pill */}
-        <span className="absolute top-3 right-3 glass-light text-[11px] font-semibold 
+        {place.rating !== undefined && <span className="absolute top-3 right-3 glass-light text-[11px] font-semibold
           text-gold-light px-2.5 py-1 rounded-full flex items-center gap-1">
           <svg className="w-3 h-3 text-gold" fill="currentColor" viewBox="0 0 20 20">
             <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
           </svg>
           {place.rating}
-        </span>
+        </span>}
         {place.status === "ready" && (
           <span className="absolute top-3 left-3 w-2.5 h-2.5 rounded-full bg-jade border-2 border-bg-deep" />
         )}
@@ -166,7 +175,7 @@ export default function PlaceCard({
               {place.name}
             </h3>
             <p className="mt-1 text-[12px] text-text-muted leading-relaxed line-clamp-2">
-              {place.description}
+              {description}
             </p>
           </div>
         </div>
@@ -187,3 +196,5 @@ export default function PlaceCard({
     </button>
   );
 }
+
+export default PlaceCard;

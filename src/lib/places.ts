@@ -1,6 +1,7 @@
+import type { Refinement } from "./refinements";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
-import { env } from "./env";
+import { env, EnvConfigurationError } from "./env";
 import {
   getClient,
   getBucket,
@@ -13,7 +14,10 @@ import {
 
 export type PlaceStatus =
   | "awaiting_upload"
+  | "awaiting_images"
   | "uploaded"
+  | "panorama_queued"
+  | "panorama_processing"
   | "processing"
   | "ready"
   | "failed";
@@ -28,9 +32,18 @@ export type PlaceMeta = {
   created_at: string;
   uploaded_at?: string;
   ready_at?: string;
+  manifest_file?: string;
   raw_bytes?: number;
   orientation_euler_deg?: [number, number, number];
   error?: string | null;
+  capture_mode?: "inside";
+  source_type?: "ply" | "images" | "video";
+  image_count?: number;
+  object_reconstruction?: boolean;
+  failure_hint?: string;
+  refinements?: Refinement[];
+  pending_refinement?: Refinement | { id: string; count: 0; side?: never; restore_object_mode?: boolean } | null;
+  refinement_error?: string | null;
 };
 
 export type PublicPlace = Pick<
@@ -80,7 +93,7 @@ export async function listPlaces(): Promise<PlaceMeta[]> {
     await Promise.all(
       prefixes.map((prefix) => getJson<PlaceMeta>(`${prefix}meta.json`))
     )
-  ).filter((place): place is PlaceMeta => place !== null);
+  ).filter((place): place is PlaceMeta => place !== null && !place.object_reconstruction);
 
   cache = { places, expiresAt: Date.now() + 30_000 };
   return places;
@@ -101,7 +114,7 @@ export function publicPlace(place: PlaceMeta): PublicPlace {
     name: place.name,
     lat: place.lat,
     lng: place.lng,
-    status: place.status,
+    status: place.status === "panorama_queued" ? "uploaded" : place.status === "panorama_processing" ? "processing" : place.status,
   };
 }
 
@@ -137,10 +150,43 @@ export async function createUpload(
   return createPresignedPost(getClient(), {
     Bucket: getBucket(),
     Key: `places/${id}/raw/scan.ply`,
-    Conditions: [["content-length-range", 1_000_000, env.MAX_UPLOAD_MB * 1_000_000]],
+    Conditions: [["content-length-range", 1, env.MAX_UPLOAD_MB * 1_000_000]],
     Fields: { "Content-Type": "application/octet-stream" },
     Expires: 900,
   });
+}
+
+export function videoUploadKey(id: string): string {
+  return `places/${id}/raw/video`;
+}
+
+export function createVideoUpload(id: string) {
+  return createPresignedPost(getClient(), {
+    Bucket: getBucket(),
+    Key: videoUploadKey(id),
+    Conditions: [["content-length-range", 1, env.MAX_UPLOAD_MB * 1_000_000]],
+    Fields: { "Content-Type": "application/octet-stream" },
+    Expires: 900,
+  });
+}
+
+export async function createImageUploads(
+  id: string,
+  count: number
+): Promise<Array<{ key: string; url: string; fields: Record<string, string> }>> {
+  return Promise.all(
+    Array.from({ length: count }, async (_, index) => {
+      const key = `places/${id}/raw/images/${String(index).padStart(3, "0")}.jpg`;
+      const upload = await createPresignedPost(getClient(), {
+        Bucket: getBucket(),
+        Key: key,
+        Conditions: [["content-length-range", 1, env.MAX_UPLOAD_MB * 1_000_000]],
+        Fields: { "Content-Type": "application/octet-stream" },
+        Expires: 900,
+      });
+      return { key, ...upload };
+    })
+  );
 }
 
 export async function findDuplicate(
@@ -205,6 +251,7 @@ export class PlaceStateError extends Error {
 }
 
 export function isStorageConfigurationError(error: unknown): boolean {
+  if (error instanceof EnvConfigurationError) return true;
   if (typeof error !== "object" || error === null) return false;
   const name = "name" in error ? String(error.name) : "";
   const status =

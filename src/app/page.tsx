@@ -74,6 +74,7 @@ export default function Home() {
                 {state === "locating" ? "Finding places…" : "Find or scan this place"}
               </PrimaryButton>
             </div>
+            <Link href="/reconstruct" className="mt-4 block w-fit text-sm font-bold text-[#1f5c4d] underline underline-offset-4">Create a 3D model from photos or video</Link>
             <button onClick={browsePlaces} className="mt-4 text-sm font-bold text-[#1f5c4d] underline-offset-4 hover:underline">
               Browse all places
             </button>

@@ -20,3 +20,7 @@ npm-debug.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Local model weights and capture diagnostics
+worker/.models/
+.atlas-bag-check/

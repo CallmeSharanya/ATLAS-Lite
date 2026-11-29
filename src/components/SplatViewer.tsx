@@ -1,12 +1,24 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { ReconstructionSide } from "@/lib/refinements";
+
+const sideDirections: Record<ReconstructionSide, [number, number, number]> = {
+  Front: [0, 0, 1],
+  Right: [1, 0, 0],
+  Back: [0, 0, -1],
+  Left: [-1, 0, 0],
+  Top: [0, 1, 0.001],
+  Bottom: [0, -1, 0.001],
+};
 
 const ZERO_ORIENTATION: [number, number, number] = [0, 0, 0];
 
 export type SplatViewerProps = {
-  /** Direct URL of a single .sog file. */
+  /** Direct URL of a SOG scene or GLB mesh. */
   url: string;
+  kind?: "splat" | "mesh";
+  viewSide?: ReconstructionSide | null;
   /** Rotation applied to the splat entity, in degrees. */
   orientation_euler_deg?: [number, number, number];
   className?: string;
@@ -23,16 +35,19 @@ function fileNameFromUrl(url: string): string {
 }
 
 /**
- * Client-only PlayCanvas viewer for one .sog file.
- * It fills its container, loads the splat, frames it with the camera and
+ * Client-only PlayCanvas viewer for a SOG scene or GLB mesh.
+ * It fills its container, loads the asset, frames it with the camera and
  * enables orbit, pan and zoom with mouse and touch.
  */
 export default function SplatViewer({
   url,
+  kind = "splat",
+  viewSide,
   orientation_euler_deg = ZERO_ORIENTATION,
   className,
 }: SplatViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const selectSide = useRef<((side: ReconstructionSide) => void) | null>(null);
   const [loadMs, setLoadMs] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -40,10 +55,14 @@ export default function SplatViewer({
   const [rotX, rotY, rotZ] = orientation_euler_deg;
 
   useEffect(() => {
+    if (viewSide && loadMs !== null) selectSide.current?.(viewSide);
+  }, [viewSide, loadMs]);
+
+  useEffect(() => {
     let disposed = false;
     let app: import("playcanvas").Application | null = null;
     let asset: import("playcanvas").Asset | null = null;
-    let onResize: (() => void) | null = null;
+    let resizeObserver: ResizeObserver | null = null;
 
     async function start() {
       const canvas = canvasRef.current;
@@ -66,17 +85,15 @@ export default function SplatViewer({
           touch: new pc.TouchDevice(canvas),
           graphicsDeviceOptions: { antialias: false, alpha: false },
         });
-        app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
+        app.setCanvasFillMode(pc.FILLMODE_NONE);
         app.setCanvasResolution(pc.RESOLUTION_AUTO);
 
-        onResize = () => {
-          app?.resizeCanvas();
-        };
-        window.addEventListener("resize", onResize);
+        resizeObserver = new ResizeObserver(() => app?.setCanvasResolution(pc.RESOLUTION_AUTO));
+        resizeObserver.observe(canvas);
 
         const camera = new pc.Entity("camera");
         camera.addComponent("camera", {
-          clearColor: new pc.Color(0.05, 0.06, 0.08),
+          clearColor: kind === "mesh" ? new pc.Color(0.75, 0.78, 0.77) : new pc.Color(0.05, 0.06, 0.08),
           farClip: 100000,
         });
         camera.setPosition(0, 0, 5);
@@ -84,9 +101,9 @@ export default function SplatViewer({
         app.start();
 
         const currentApp = app;
-        const splatAsset = new pc.Asset("splat", "gsplat", {
+        const splatAsset = new pc.Asset("scene", kind === "mesh" ? "container" : "gsplat", {
           url,
-          filename: fileNameFromUrl(url),
+          filename: kind === "mesh" ? "model.glb" : fileNameFromUrl(url),
         });
         asset = splatAsset;
         currentApp.assets.add(splatAsset);
@@ -96,8 +113,10 @@ export default function SplatViewer({
         splatAsset.once("load", () => {
           if (disposed || !currentApp) return;
 
-          const entity = new pc.Entity("splat");
-          entity.addComponent("gsplat", { asset: splatAsset });
+          const entity = kind === "mesh"
+            ? (splatAsset.resource as import("playcanvas").ContainerResource).instantiateRenderEntity()
+            : new pc.Entity("splat");
+          if (kind === "splat") entity.addComponent("gsplat", { asset: splatAsset });
           entity.setLocalEulerAngles(rotX, rotY, rotZ);
           currentApp.root.addChild(entity);
 
@@ -105,7 +124,28 @@ export default function SplatViewer({
           const resource = splatAsset.resource as
             | { aabb?: import("playcanvas").BoundingBox }
             | undefined;
-          const aabb = resource?.aabb;
+          let aabb = resource?.aabb;
+          if (kind === "mesh") {
+            for (const render of entity.findComponents("render") as import("playcanvas").RenderComponent[]) {
+              for (const instance of render.meshInstances) {
+                if (aabb) aabb.add(instance.aabb);
+                else aabb = instance.aabb.clone();
+                if (instance.material instanceof pc.StandardMaterial) {
+                  instance.material.cull = pc.CULLFACE_NONE;
+                  instance.material.twoSidedLighting = true;
+                  instance.material.useMetalness = true;
+                  instance.material.metalness = 0;
+                  instance.material.useSkybox = false;
+                  instance.material.update();
+                }
+              }
+            }
+            currentApp.scene.ambientLight = new pc.Color(0.82, 0.82, 0.82);
+            const light = new pc.Entity("light");
+            light.addComponent("light", { type: "directional", intensity: 0.65 });
+            light.setEulerAngles(45, 30, 0);
+            camera.addChild(light);
+          }
           let radius = 3;
           const center = new pc.Vec3(0, 0, 0);
           if (aabb) {
@@ -115,7 +155,12 @@ export default function SplatViewer({
           }
 
           const worldCenter = new pc.Vec3();
-          entity.getWorldTransform().transformPoint(center, worldCenter);
+          if (kind === "mesh") worldCenter.copy(center);
+          else entity.getWorldTransform().transformPoint(center, worldCenter);
+          if (camera.camera && kind === "mesh") {
+            camera.camera.nearClip = radius / 1000;
+            camera.camera.farClip = radius * 100;
+          }
 
           const distance = radius * 2.6;
           camera.setPosition(
@@ -126,7 +171,7 @@ export default function SplatViewer({
           camera.lookAt(worldCenter);
 
           camera.addComponent("script");
-          camera.script?.create(CameraControls, {
+          const controls = camera.script?.create(CameraControls, {
             properties: {
               focusPoint: worldCenter.clone(),
               enableFly: false,
@@ -134,6 +179,10 @@ export default function SplatViewer({
             },
           });
 
+          selectSide.current = (side) => {
+            const position = new pc.Vec3(...sideDirections[side]).normalize().mulScalar(distance).add(worldCenter);
+            controls?.reset(worldCenter, position);
+          };
           setLoadMs(performance.now() - started);
           setLoading(false);
         });
@@ -144,7 +193,7 @@ export default function SplatViewer({
           setError(
             typeof err === "string"
               ? err
-              : "Could not load the .sog file. Check the URL and CORS."
+              : "Could not load the 3D file."
           );
         });
 
@@ -160,7 +209,8 @@ export default function SplatViewer({
 
     return () => {
       disposed = true;
-      if (onResize) window.removeEventListener("resize", onResize);
+      resizeObserver?.disconnect();
+      selectSide.current = null;
       try {
         asset?.unload();
         if (asset && app) app.assets.remove(asset);
@@ -171,7 +221,7 @@ export default function SplatViewer({
       app = null;
       asset = null;
     };
-  }, [url, rotX, rotY, rotZ]);
+  }, [url, kind, rotX, rotY, rotZ]);
 
   return (
     <div className={`relative h-full w-full overflow-hidden bg-slate-900 ${className ?? ""}`}>

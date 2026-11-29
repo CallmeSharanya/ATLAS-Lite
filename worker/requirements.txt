@@ -1,4 +1,14 @@
 boto3
+pycolmap==4.2.1
 plyfile
 gTTS
 python-dotenv
+open3d==0.19.0
+Pillow
+imageio-ffmpeg==0.6.0
+trimesh>=4,<5
+opencv-python-headless>=4.10,<5
+onnxruntime>=1.20,<2
+pooch>=1.8,<2
+scikit-image>=0.24,<1
+scipy>=1.11,<2
