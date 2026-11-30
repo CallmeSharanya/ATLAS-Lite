@@ -1,0 +1,372 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\system}{Atlas Lite}
+\newcommand{\rung}[1]{\texttt{#1}}
+
+\begin{document}
+
+\title{\system: An Adaptive, Evidence-Grounded Web Pipeline for Low-Cost 3D Gaussian Splatting of Undocumented Heritage}
+
+\author{%
+\begin{tabular}{@{}c@{\hspace{1.6em}}c@{\hspace{1.6em}}c@{}}
+{\sublargesize Sampada G Kulkarni} & {\sublargesize Sharanya Madhyastha} & {\sublargesize Shreya Prasad}\\[0.6ex]
+Department of Computer Science & Department of Computer Science & Department of Computer Science\\[0.4ex]
+R V College of Engineering & R V College of Engineering & R V College of Engineering\\[0.4ex]
+Bengaluru, India & Bengaluru, India & Bengaluru, India\\[0.4ex]
+sampadag.cs23@rvce.edu.in & sharanyam.cs23@rvce.edu.in & shreyaprasad.cs23@rvce.edu.in\\[2.4ex]
+\multicolumn{3}{c}{\sublargesize Dhanush C U}\\[0.6ex]
+\multicolumn{3}{c}{Department of Computer Science}\\[0.4ex]
+\multicolumn{3}{c}{R V College of Engineering}\\[0.4ex]
+\multicolumn{3}{c}{Bengaluru, India}\\[0.4ex]
+\multicolumn{3}{c}{dhanushcu@rvce.edu.in}
+\end{tabular}%
+}
+
+\maketitle
+
+\begin{abstract}
+Undocumented heritage places are rarely digitised: metric scanning is expensive, neural reconstruction demands expert setup and GPU time, and the stories told about a site rarely record where they came from. We present \system, an end-to-end, mobile-first system that turns ordinary phone captures into an explorable 3D Gaussian splatting (3DGS) tour whose narration carries a per-claim evidence label and a recorded human review. The system couples a capture-agnostic ingestion layer (Scaniverse PLY, or in-browser photos and video), a structure-from-motion and CPU dense-reconstruction back-end, a four-rung SOG quality ladder, and a viewer that renders a coarse rung first and then upgrades within a measured time budget. Three mechanisms distinguish the design. First, \emph{view-time adaptation} selects the largest rung whose predicted download time fits a budget, using bandwidth measured from the first rung, and gates the choice by device memory. Second, \emph{evidence-grounded narration} makes provenance a machine-checkable invariant: claims are labelled \emph{documented}, \emph{oral tradition} or \emph{unverified}, and approval is rejected unless every non-unverified claim cites an existing source and a reviewer is named; a large language model may draft text but can never publish, and citations it proposes are verified or dropped. Third, a \emph{cross-runtime hash-chained audit log}, written with conditional writes and Object Lock, records every upload, edit, approval, deletion and storage-tier change. A demand-driven per-level tiering policy lowers storage cost while keeping the first rung hot. We formalise the selection and provenance invariants, describe the architecture, and give an analytical and protocol-based evaluation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+3D Gaussian splatting, cultural heritage, adaptive streaming, level of detail, provenance, human-in-the-loop, cloud storage.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Heritage places that matter most to local communities are often the least documented. A small shrine, a stepwell, a carved doorway or a colonial-era marker may have no survey drawing, no published history and no digital record. Three obstacles recur. Professional scanning is costly, so small sites are seldom captured. Neural reconstruction pipelines require expert configuration and GPU time, which puts them beyond most heritage volunteers. And the stories that give a place meaning are usually oral: when they are written down or narrated, the boundary between documented fact, community memory and unverified speculation is lost.
+
+The project described in this paper, \system, was designed around those three obstacles. It takes a set of ordinary phone photographs, or a splat scan exported from the free Scaniverse app, and produces a scene that loads in a phone browser with no application to install. Visitors tap hotspots to read and hear narration. Every claim in that narration is labelled with its evidence type and linked to a source, and a named person has approved it. The reconstruction can run on a free cloud GPU, so the pipeline needs no local graphics hardware.
+
+This paper makes the following contributions:
+\begin{itemize}
+\item \textbf{A capture-agnostic low-cost pipeline.} The same storage, API and viewer serve two very different back-ends: an out-of-band Gaussian-splat capture converted to a compact SOG ladder, and an in-browser photo/video path that performs structure-from-motion, CPU dense stereo, silhouette carving and meshing. A new site can therefore be onboarded with only a phone.
+\item \textbf{View-time adaptive delivery.} Rather than choosing a compression level at build time, the viewer measures the actual first-rung download, estimates bandwidth, and selects the largest rung that fits both a time budget and a device-memory class. This turns a static quality ladder into a per-visitor decision.
+\item \textbf{Provenance as an invariant.} Narration is modelled as labelled claims over typed sources. A shared validator enforces the evidence rules on every write and on approval, so an unverifiable claim cannot silently become ``documented''.
+\item \textbf{Human-in-the-loop generation.} An LLM assists with hotspot ideas, narration drafts and source suggestions, but its output is never published automatically; proposed links are opened and checked, and citations are restricted to sources the reviewer already saved.
+\item \textbf{Integrity and lifecycle.} Uploads are checksummed end-to-end, and an append-only hash chain written jointly by a TypeScript web tier and a Python worker records the complete lifecycle. A demand-driven per-level tiering policy manages storage cost, and offline caching makes a saved tour work without a network.
+\item \textbf{A reproducible evaluation protocol.} We formalise the adaptive-selection rule, the provenance invariants and the cost models, and specify the acceptance tests and telemetry used to measure the system.
+\end{itemize}
+
+Section~II reviews related work. Section~III gives the architecture. Sections~IV--VII describe capture and reconstruction, adaptive delivery, evidence-grounded narration, and integrity and lifecycle. Section~VIII presents the evaluation methodology and analysis, Section~IX discusses limitations, and Section~X concludes.
+
+\section{Related Work}
+\subsection{3D Gaussian Splatting}
+3D Gaussian Splatting (3DGS) represents a scene as a set of anisotropic 3D Gaussians optimised from posed photographs, and renders them by rasterisation with real-time, high-quality novel views~\cite{kerbl2023}. The \texttt{gsplat} library provides an open-source PyTorch and CUDA implementation with lower training time and memory than the original~\cite{ye2025gsplat}, which makes free cloud GPUs viable for small projects. Replacing the clone/split heuristics with Markov Chain Monte Carlo sampling gives direct control over the number of Gaussians~\cite{kheradmand2024mcmc}, which is useful when a splat budget must be respected. \system{} uses this splat representation as its primary visual medium and treats any conforming PLY as a valid input.
+
+\subsection{Heritage Reconstruction}
+Comparative studies of neural radiance fields, Gaussian splatting and structure-from-motion with multi-view stereo on architectural heritage show that, with low-cost sensors, Gaussian splatting is fast and visually convincing but not accurate enough for metric survey~\cite{clini2024}. This positions a system such as \system{} as a \emph{visual presentation} tool rather than a measurement instrument, and motivates keeping the original capture and its checksum for later re-processing. COLMAP remains the reference structure-from-motion and multi-view-stereo pipeline~\cite{schoenberger2016colmap}; semi-global matching provides a practical CPU dense-stereo primitive~\cite{hirschmuller2008}. Poisson reconstruction~\cite{kazhdan2006poisson} and silhouette-based carving~\cite{qin2022isnet} are the two surface strategies used when a splat is not the desired output.
+
+\subsection{Compression, Level of Detail and Streaming}
+Compression research reports large size reductions: pruning, spherical-harmonic distillation and vector quantisation~\cite{fan2024lightgaussian}, self-organising Gaussian grids compressed with image codecs~\cite{morgenstern2024}, and a unified survey of the field~\cite{bagdasarian2025}. Hierarchical 3DGS targets very large captures with a level-of-detail hierarchy and chunked training~\cite{kerbl2024hierarchical}, while PRoGS streams splats progressively for better quality per byte~\cite{zoomers2025}. These works establish that mobile delivery needs smaller levels, but they largely choose compression offline. \system{} contributes a complementary, deliberately simple mechanism: a small ladder whose rung is chosen \emph{at view time} from measured bandwidth and device class, with no per-visitor server logic.
+
+\subsection{AI and Heritage Narratives}
+Studies of generative AI in heritage interpretation find that people co-creating narratives with language models tend to overlook the model's mistakes and biases~\cite{he2025recall}, and the broader question of how AI-generated interpretations should be treated next to human ones remains open~\cite{spennemann2024}. \system{} takes a conservative position: generation is an authoring aid, every claim is labelled by evidence type, and a named reviewer must approve the result before any visitor sees it.
+
+\section{System Architecture}
+\system{} is a three-tier system: a Next.js web application and API, a private S3 bucket, and a Python worker that runs on a developer machine (or any host with the same credentials). Fig.~\ref{fig:arch} shows the components. The browser never holds cloud credentials; uploads and downloads use short-lived presigned requests issued by the API. Metadata is stored as JSON objects in the bucket, so no database is provisioned. This is sufficient for tens to low hundreds of places and keeps the deployment small.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  node distance=10mm and 18mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, minimum height=9mm, fill=#1},
+  box/.default=white,
+  arr/.style={-{Latex[length=1.8mm]}, thick},
+  arrb/.style={{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, thick},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt}
+]
+\node[box=blue!8, minimum width=4.3cm] (client) {\textbf{Mobile browser}\\ viewer $\cdot$ capture wizard $\cdot$ admin console};
+\node[box=green!8, below=of client, minimum width=4.3cm] (api) {\textbf{Next.js API (control plane)}\\ presigned URLs $\cdot$ package assembly\\ narration validator $\cdot$ audit append};
+\node[box=orange!10, right=of api, minimum width=5.0cm] (s3) {\textbf{Private S3 (data plane)}\\ \texttt{raw/} $\cdot$ \texttt{pkg/} (SOG ladder) $\cdot$ \texttt{content/}\\ \texttt{audit/} $\cdot$ \texttt{tiering/}};
+\node[box=violet!10, right=of s3, minimum width=4.6cm] (worker) {\textbf{Python worker}\\ SfM + dense/silhouette + panorama\\ SOG ladder $\cdot$ TTS $\cdot$ tiering $\cdot$ audit};
+\node[box=gray!12, above=of worker, minimum width=4.6cm] (gpu) {\textbf{Optional free GPU}\\ gsplat + MCMC training (PLY)};
+
+\draw[arr] (client) -- node[lbl,right]{HTTPS, presigned POST/GET} (api);
+\draw[arrb] (api) -- node[lbl,below]{metadata} (s3);
+\draw[arrb] (worker) -- node[lbl,above]{S3 SDK} (s3);
+\draw[arr] (gpu) -- node[lbl,right]{PLY} (worker);
+\draw[arrb] (client.east) to[out=0,in=90] node[lbl,pos=0.5,above]{presigned transfer} (s3.north);
+\end{tikzpicture}
+\caption{\system{} architecture. The browser talks only to the API and to time-limited presigned S3 URLs; the Python worker shares the same private bucket and writes into the same hash-chained audit log. The optional GPU training step is out-of-band and produces a PLY that enters the common ladder. LLM drafting (Fig.~\ref{fig:authoring}) is server-side and never stored.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Object Layout and State}
+Each place is an eight-hexadecimal identifier with the following layout: \texttt{places/ID/meta.json} (the record and status), \texttt{raw/} (the immutable original upload), \texttt{pkg/} (generated ladder and manifest), \texttt{content/} (authored hotspots, sources, narration and generated audio), and top-level \texttt{audit/} and \texttt{tiering/} trees. Status transitions are explicit---\texttt{awaiting\_upload}, \texttt{awaiting\_images}, \texttt{uploaded}, \texttt{processing}, \texttt{panorama\_queued}, \texttt{panorama\_processing}, \texttt{ready} and \texttt{failed}---and the worker only claims work in the appropriate state. Generated files may be overwritten; authored content is never touched by the worker except to add audio. This separation prevents a re-processing run from destroying human review work.
+
+\subsection{Security Posture}
+The bucket is private. Uploads require a shared upload code and an explicit consent flag; admin actions require an admin token. Both secrets are compared in constant time. Presigned POST policies enforce a content-length range so the server, not the client, controls the size limit. The browser computes a SHA-256 of the file before upload, and S3 verifies it on arrival. Link-preview fetches are restricted to public addresses to prevent server-side request forgery, and grounded search output is shown to the requesting admin only and never stored. No visitor location is persisted: a location is used to answer a nearby query and then discarded.
+
+\section{Capture and Reconstruction}
+\system{} accepts three capture forms: a splat PLY exported from Scaniverse, a set of three to twenty photographs, or one short video. The first follows a \emph{splat path}; the latter two follow a \emph{mesh path}. A fourth mode, \emph{inside view}, stitches a fixed-position camera sweep into an equirectangular panorama.
+
+\subsection{Ingestion and Integrity}
+A PLY upload is validated structurally before any conversion: the header must begin with \texttt{ply} and declare an \texttt{element vertex}, positions must be finite, and a degenerate file whose splats all share one point is rejected with an actionable message. The worker normalises non-standard \texttt{property f} declarations to \texttt{property float}, reads the splat count, and infers the spherical-harmonic degree from the number of \texttt{f\_rest\_*} attributes ($0\!\rightarrow\!0$, $9\!\rightarrow\!1$, $24\!\rightarrow\!2$, $45\!\rightarrow\!3$). The SHA-256 is recomputed from the received bytes and compared with the uploader's value; a mismatch aborts processing and is written to the audit log.
+
+\subsection{Splat Path: Quality Ladder}
+Given a valid PLY, the worker builds a ladder of up to four SOG files using the \texttt{splat-transform} command-line tool. Each rung combines a splat budget (a fraction of the source splats) with a spherical-harmonic degree, as shown in Table~\ref{tab:ladder}. Because version~3 of the SOG format is not rendered correctly by the viewer engine used here, the worker requests SOG version~2 explicitly. The tool accepts decimation only as a final action producing a PLY, so each reduced rung is first decimated to a temporary PLY and then converted to SOG in a second invocation. A rung whose output is not strictly larger than the previous rung is dropped, so the manifest always describes a strictly increasing ladder; if decimation fails for a degenerate cloud, the rung is skipped and the full rung is still produced. The manifest records the source checksum, the tooling version and a start view computed from the splat distribution (Section~\ref{sec:viewer}).
+
+\begin{table}[t]
+\caption{Quality ladder configuration}
+\label{tab:ladder}
+\centering
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Rung & Splat fraction & SH degree & Min.\ device memory \\
+\midrule
+\rung{r0} & 10\%  & 0 & 1\,GB \\
+\rung{r1} & 25\%  & 1 & 2\,GB \\
+\rung{r2} & 50\%  & 2 & 4\,GB \\
+\rung{r3} & 100\% & 3 & 6\,GB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Mesh Path: Structure from Motion}
+Photographs are EXIF-corrected, resized to at most $2400\times2400$ and re-encoded. A video is probed for duration (falling back to packet timestamps when the container omits it) and sampled to at most sixty frames with near-duplicates removed, scaled to at most $1920$ pixels and capped at a 180-second extraction budget. Camera poses are recovered with COLMAP through PyCOLMAP: feature extraction, exhaustive matching, and incremental mapping with a minimum model size of three, an initial minimum triangulation angle of $8^\circ$, and a 900-second runtime cap. The largest reconstruction with at least three registered images and fifty 3D points is selected. Exhaustive matching makes this stage $O(N^2)$ in the number of views, which is acceptable for the small captures the system targets.
+
+\subsection{Dense Stereo and Surface Extraction}
+When a splat is not the desired output, the worker attempts a CPU dense reconstruction. It undistorts the registered images, selects image pairs that share at least 35 landmarks and have a parallax between $3^\circ$ and $27^\circ$, and ranks them by a score that rewards shared landmarks and a parallax near $12^\circ$. Each pair is rectified and matched with semi-global block matching in both directions; a disparity is kept only if the forward and reverse matches agree within $1.25$ pixels. Valid depths are back-projected to world coordinates, and samples are fused on a voxel grid (voxel size = scene span/240) so that a point survives only if at least two independent pairs support it. The fused cloud is written as a PLY. For low-texture objects, a silhouette-based path is attempted first: an IS-Net foreground model segments each view, the object centre is estimated by least-squares intersection of back-projected rays, a visual hull is carved on a $121^3$ grid with per-view votes, a support plane is found by RANSAC, and marching cubes produces a watertight surface. Vertex colours are blended with a facing and margin weight, and converted from sRGB to linear before GLB export. This path is robust when texture is scarce but requires adequate angular coverage.
+
+\subsection{Meshing}
+The point cloud is cleaned with statistical outlier removal, normals are estimated and oriented, and a screened Poisson reconstruction at depth~8 is attempted. Vertices farther than a gap threshold from any measured point are trimmed so that the surface does not balloon into empty space. If Poisson fails, ball pivoting with radii scaled to the median nearest-neighbour spacing is used. The resulting mesh is exported as a binary glTF (GLB) with vertex colours and normals.
+
+\subsection{Inside View: Panorama Stitching}
+A fixed-position sweep is stitched into an equirectangular panorama. SIFT features are matched with Lowe's ratio test, and homographies are estimated with MAGSAC and accepted only above an inlier floor. The focal length is chosen to minimise the deviation of adjacent homographies from pure rotations, after which relative rotations are chained and accumulated drift is corrected when the sweep closes on its start. Rendering samples each output direction from the most central observation, which avoids ghosting from moving people, and reports horizontal coverage and an initial yaw. The viewer then exposes a turn-only experience from the original filming position.
+
+\subsection{Incremental Refinement}
+A finished mesh can be extended by uploading one to five overlapping photographs for a chosen side. The worker reconstructs with the original, previously accepted and new images together, and requires that the new views match the existing model (at least three old views, and not all views new). When the previous manifest stores camera centres, the new model is aligned to the old frame with a similarity transform estimated from corresponding camera centres by singular value decomposition. The previous GLB stays published until the replacement is ready, so a failed update never removes a working model.
+
+\section{Adaptive Delivery}
+\subsection{View-Time Selection}
+The viewer is a client-only PlayCanvas application. It downloads the first rung with \texttt{fetch} so that the transfer can be measured exactly, creates a blob URL, and loads it as a gsplat asset. After the first rung is on screen (two animation frames after the entity is added), it computes the measured bandwidth and selects the final rung. Let $B_i$ be the byte size of rung $i$, $m_i$ its minimum device memory, $\hat b$ the measured bytes per second, $T$ the time budget and $M$ the reported device memory. The chosen rung is
+\begin{equation}
+r^\star = \max\Big\{\, i \;\Big|\; \frac{B_i}{\hat b} \le T \;\wedge\; m_i \le M \,\Big\},
+\label{eq:select}
+\end{equation}
+falling back to rung~0 when the set is empty. The estimate is $\hat b = B_0/t_0$, where $t_0$ is the wall-clock time to fetch and decode rung~0. If $r^\star \neq 0$ the viewer downloads it, renders it, waits two frames, swaps the entity, and only then frees the old asset, so the screen is never empty during the upgrade. A failed upgrade keeps the current rung and shows a non-blocking notice. Algorithm~\ref{alg:adaptive} states the procedure.
+
+\begin{algorithm}[t]
+\caption{View-time adaptive rung selection}
+\label{alg:adaptive}
+\begin{algorithmic}[1]
+\REQUIRE ladder $\{(B_i,m_i)\}_{i=0}^{n-1}$ with increasing $B_i$; budget $T$; device memory $M$
+\ENSURE first rung and final rung
+\STATE $t \leftarrow \text{now}()$; fetch and decode rung~0; $t_0 \leftarrow \text{now}()-t$
+\STATE render rung~0; await two animation frames; record $T_{\text{ff}}$
+\STATE $\hat b \leftarrow B_0/t_0$; \quad $r^\star \leftarrow 0$
+\FOR{$i=1$ \TO $n-1$}
+  \IF{$B_i/\hat b \le T$ \AND $m_i \le M$}
+    \STATE $r^\star \leftarrow i$
+  \ENDIF
+\ENDFOR
+\IF{$r^\star \neq 0$}
+  \STATE fetch and decode $r^\star$; render; swap; free rung~0
+\ENDIF
+\STATE record $\{T_{\text{ff}}, T_{\text{full}}, \hat b, r^\star, M\}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Why First Frame Improves}
+For a bandwidth-limited transfer, the time to first picture in adaptive mode is approximately $B_0/\hat b + \delta_0$, where $\delta_0$ is decode and upload time, whereas loading only the largest rung costs about $B_3/\hat b + \delta_3$. The ratio of first-frame times is therefore governed by $B_3/B_0$. Because rung~0 keeps roughly a tenth of the splats and drops the higher-order spherical harmonics, while rung~3 keeps all splats and full colour, the ratio is typically close to an order of magnitude. The upgrade then proceeds within the remaining budget, so a visitor on a slow link still gets a usable scene quickly, and a visitor on a fast link reaches full quality without a second request. This is the property tested by the throttled-network acceptance test in Section~\ref{sec:eval}.
+
+\subsection{Hotspots, Framing and Metrics}\label{sec:viewer}
+Hotspot buttons are HTML elements over the canvas. Every frame the viewer transforms each 3D position into view space, hides the button when it is behind the camera, and otherwise projects it with the camera's world-to-screen transform. Real scans include far background (Scaniverse adds a shell hundreds of metres out), so the worker stores a start view: the median splat position and the 60th-percentile distance from it. The viewer frames that subject and falls back to the asset bounding box for older packages. The camera's vertical field of view is compensated for tall phone screens by stepping back with the aspect ratio. Each load writes a metrics record---first-frame time, full-quality time, measured bandwidth, first and final rung, device memory and timestamp---to the console, to a global for automation, and to a bounded local history that a metrics page can export as CSV. No metrics are sent to a server.
+
+\section{Evidence-Grounded Narration}
+\subsection{Data Model}
+A place has hotspots (an id, a label and a 3D position in viewer coordinates), sources and narrations. A source has an id, a type in \{archival, publication, interview, community\}, a title, a locator or note, a licence or permission, and a retrieval date. A narration is a language-tagged list of claims; each claim has text, a label in \{documented, oral tradition, unverified\} and a list of source ids. An approved narration also records the reviewer's name. Hotspots are authored in an admin viewer with a screen-centre crosshair, because a text model cannot see the scan and therefore cannot place them.
+
+\subsection{Provenance Invariants}
+Let $\mathcal{S}$ be the set of saved source ids and let $\ell(c)$ and $\sigma(c)$ be the label and source set of claim $c$. Approval of a narration $n$ is permitted only if the label and source conditions hold for every claim and the narration-level conditions hold:
+\begin{align}
+\ell(c) &\in \{\text{documented},\ \text{oral},\ \text{unverified}\}, \\
+\ell(c) \neq \text{unverified} &\;\Longrightarrow\; \sigma(c) \neq \varnothing \;\wedge\; \sigma(c) \subseteq \mathcal{S}, \\
+n.\text{reviewer} &\neq \epsilon \;\wedge\; |n.\text{claims}| \ge 1 .
+\end{align}
+Rule~(3) is the key invariant: a claim presented as documented or as oral tradition must cite at least one source that actually exists in the place's source list. A draft may be saved with violations so that an author can work incrementally, but the approval endpoint returns a structured error listing every violation and refuses to persist an approved state. Table~\ref{tab:invariants} summarises the rules and their enforcement. Because the same validator is used by the API and covered by unit tests, the invariant is not a convention but a checked property of the stored content.
+
+\begin{table}[t]
+\caption{Provenance invariants and enforcement}
+\label{tab:invariants}
+\centering
+\renewcommand{\arraystretch}{1.12}
+\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.2cm}>{\raggedright\arraybackslash}p{3.3cm}@{}}
+\toprule
+Rule & Enforcement / failure \\
+\midrule
+Label is one of three allowed values & Rejected on parse and on approval \\
+Documented/oral claim cites $\ge 1$ source & Approval returns 422 with per-claim messages \\
+Every cited id exists in sources & Unknown ids rejected; LLM suggestions filtered to saved ids \\
+Approval needs reviewer and $\ge 1$ claim & Approval rejected otherwise \\
+Draft may be incomplete & Draft saved; approval blocked \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Human-in-the-Loop Authoring}
+Generation is an aid, not an authority. The admin editor exposes four tools. \emph{Suggest hotspots} asks an LLM for likely features, but only as names and hints; the human places each one. \emph{Draft narration} asks for two to five claims and, for documented claims, one or two candidate links; the server opens every candidate, discards pages that do not resolve, and keeps only pages that mention the place and hotspot keywords, so dead and invented links do not survive. \emph{Add from link} lets the reviewer paste a page they have checked, and the server reads its title under the same public-address restriction. \emph{Suggest labels and sources} matches claims to sources \emph{already saved}: the prompt forbids invention, and the response parser drops any label or id that is not allowed, rewriting a claim with no remaining source as unverified. Grounded search answers are shown only to the requesting admin and are never stored, in line with the search-grounding terms. Nothing the model produces reaches a visitor until a person approves it. Fig.~\ref{fig:authoring} shows the flow.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4mm,
+  st/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=7mm, fill=#1},
+  st/.default=white,
+  a/.style={-{Latex[length=1.5mm]}, thick}
+]
+\node[st=gray!10] (draft) {LLM draft /\\ suggestions};
+\node[st=orange!10, right=of draft] (verify) {server link\\ verification};
+\node[st=blue!8, right=of verify] (review) {human review\\ + evidence labels};
+\node[st=green!10, below=6mm of review] (approve) {approval validator\\ (invariants)};
+\node[st=violet!10, left=of approve] (tts) {TTS audio\\ generation};
+\node[st=gray!12, left=of tts] (public) {public viewer\\ (approved only)};
+\draw[a] (draft) -- (verify);
+\draw[a] (verify) -- (review);
+\draw[a] (review) -- (approve);
+\draw[a] (approve) -- (tts);
+\draw[a] (tts) -- (public);
+\draw[a] (review.south) to[bend left=25] node[below,font=\tiny]{reject / edit} (draft.south);
+\end{tikzpicture}
+\caption{Evidence-grounded authoring. Model output is always an intermediate artifact; only content that passes the validator and carries a reviewer reaches the public viewer.}
+\label{fig:authoring}
+\end{figure}
+
+\subsection{Spoken Narration}
+For each approved narration with no existing audio, the worker joins the claims into a script, prefixing each with a spoken evidence cue (``Documented'', ``According to oral tradition'', ``Unverified''), and synthesises an MP3 in the narration's language. Approving a narration deletes any existing audio so that the next worker pass regenerates it. Subtitles remain visible alongside the audio, so the evidence labels are available both to the ear and to the eye.
+
+\section{Integrity, Provenance and Lifecycle}
+\subsection{End-to-End Upload Integrity}
+Integrity is checked three times. The browser hashes the file before upload and sends the base64 checksum as an S3 checksum header. S3 verifies the received bytes and rejects a corrupted transfer. On completion, the server issues a \texttt{HEAD} request with checksum mode enabled and compares the stored checksum with the browser's value, deleting the object and rejecting the place on a mismatch. Finally, the worker recomputes the SHA-256 from the downloaded bytes and compares it again before conversion. The audit log records whether an upload was verified or is an older, unverified object.
+
+\subsection{Hash-Chained Audit Log}
+Every upload, edit, approval, deletion, restore and storage-tier change appends a record to an append-only chain in S3. Each record stores the SHA-256 of the record before it, so modifying or removing any earlier record breaks every hash that follows. Records are keyed by a zero-padded sequence number so that listing returns them in order. Let $r_j$ be the $j$-th record and $H$ a cryptographic hash; then
+\begin{equation}
+h_j = H\big(\mathrm{canon}(r_j \setminus \{h_j\})\big), \qquad r_j.\mathrm{prev} = h_{j-1},
+\label{eq:chain}
+\end{equation}
+with $h_0 = 0^{256}$. The canonical encoding is JSON with sorted keys, no whitespace, raw UTF-8 and whole numbers only, so that the TypeScript web tier and the Python worker produce byte-identical hashes; a shared test vector keeps the two implementations aligned. Verification is linear: check sequence continuity, check each link, recompute each hash, and report the first failure. Because two independent writers exist, a record is created with a conditional \texttt{If-None-Match: *} write, so two writers can never claim the same sequence number; on conflict the writer retries at the next sequence. Where the bucket and IAM allow it, records are written with Object Lock in governance mode for a configurable retention period, so they cannot be deleted or altered during the window. A failed append is logged but never blocks the action it describes, and the dashboard surfaces any gap. Table~\ref{tab:complexity} includes the cost of verification.
+
+\subsection{Backup, Restore and Privacy Deletion}
+With bucket versioning enabled, an ordinary delete adds delete markers: the place disappears from the application but every earlier version remains recoverable. A restore removes the markers so that the most recent versions become current again. A permanent delete enumerates every version and marker and removes them all, then re-lists the prefix to confirm that nothing remains; this is the path used for privacy requests. Without versioning, an ordinary delete is already permanent, and the admin interface says so.
+
+\subsection{Demand-Driven Per-Level Tiering}
+Storage is managed per quality level rather than per place, because the levels have very different access patterns. Let $h_i$ be the number of downloads of rung $i$ in a window of $W$ days, $s_i$ its size, $a$ the age of the place since it became ready, and $h_{\min}$ a minimum hit threshold. With $c_i^{\text{prev}}$ the previous class, the policy is
+\begin{equation}
+c_i =
+\begin{cases}
+\text{HOT}, & i=0 \;\vee\; s_i < 128\,\text{KiB} \;\vee\; h_i \ge h_{\min},\\[2pt]
+c_i^{\text{prev}}, & a < W,\\[2pt]
+\text{WARM}, & \text{otherwise}.
+\end{cases}
+\label{eq:tier}
+\end{equation}
+The first rung is always hot because every visitor downloads it. Objects smaller than 128\,KiB stay in Standard because the colder classes bill a minimum of 128\,KiB, so moving them would cost more. A rung with enough measured demand stays hot, and a rung with no demand moves to Standard-IA only after the place has been live for a full window, so a lack of evidence is never treated as evidence of absence. The original upload is moved to Glacier Instant Retrieval once it has aged past a threshold, because it is read only for reprocessing and Instant Retrieval keeps millisecond access. The monthly cost of a set of objects $\mathcal{O}$ is modelled as
+\begin{equation}
+C = \sum_{o\in\mathcal{O}} \max\big(s_o,\;128\,\text{KiB}\big)\,p_{c(o)},
+\label{eq:cost}
+\end{equation}
+where $p_c$ is the per-byte-month price of class $c$; the dashboard compares this with an all-Standard baseline. The viewer reports which rungs it actually downloaded, without identifying the visitor, and those counts drive the policy. Each decision, with its inputs, is written to \texttt{tiering/ID.json} and to the audit chain, so a class change can be explained later.
+
+\subsection{Offline Operation}
+A service worker caches the application shell, the package response, every rung and every audio file when the visitor chooses ``Save for offline''. Because presigned links change on each request, cached splat and audio entries are matched with the query string ignored. Audio is fetched into a blob URL, which avoids range-request edge cases from the cache. On a later load without a network, the page restores the package from storage and serves the scene, hotspots and audio from the cache.
+
+\section{Evaluation Methodology and Analysis}\label{sec:eval}
+\subsection{Protocol and Telemetry}
+The system ships with a set of acceptance tests that map directly to the invariants above (Table~\ref{tab:tests}). The adaptive-delivery test loads a place on emulated Fast~4G and Slow~3G, five times in adaptive mode and five times with only the largest rung, and compares first-frame times from the exported telemetry. The offline test saves a place, enables airplane mode and reloads. The provenance test attempts to approve narrations with a missing label, an unknown source or no reviewer and expects a structured rejection. The integrity test corrupts an upload and expects rejection at S3 or at the worker.
+
+\begin{table}[t]
+\caption{Acceptance tests mapped to mechanisms}
+\label{tab:tests}
+\centering
+\renewcommand{\arraystretch}{1.1}
+\small
+\begin{tabular}{@{}p{0.5cm}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{3.5cm}@{}}
+\toprule
+ID & Property & Mechanism under test \\
+\midrule
+T1 & End-to-end upload & Ingestion, worker, ladder, viewer \\
+T2 & Duplicate guard & Haversine radius check on create \\
+T3 & Location retrieval & Nearby query over stored places \\
+T4 & Ladder monotonicity & Strictly increasing rung sizes \\
+T5 & Adaptive delivery & View-time selection (Eq.~\ref{eq:select}) \\
+T6 & Narration integrity & Provenance validator (Eqs.~2--4) \\
+T7 & Offline & Service-worker cache \\
+T8 & Deletion & Prefix purge and re-list \\
+T9 & Worker independence & Upload waits until worker runs \\
+T10 & Demo independence & Ready places served without worker \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Analytical Evaluation}
+\textbf{First frame.} From Eq.~\ref{eq:select}, adaptive mode never downloads more than $B_0$ before its first picture, while the largest-rung-only mode must download $B_3$. For a stable link, the first-frame ratio is approximately $B_3/B_0$; with the ladder in Table~\ref{tab:ladder} this ratio is determined by the combined effect of keeping one tenth of the splats and dropping higher-order spherical harmonics. The device-memory gate prevents a high-bandwidth but low-memory phone from selecting a rung it cannot render.
+
+\textbf{Storage.} Eq.~\ref{eq:cost} shows that the benefit of tiering grows with the fraction of bytes in unused rungs and with the price gap between classes. Keeping the first rung hot preserves the latency that matters most, while moving idle heavy rungs down reduces the steady-state bill. The 128\,KiB floor is handled explicitly so that the policy never increases cost by moving a small object.
+
+\textbf{Audit.} Verification of $n$ records costs $O(n)$ hashes and one sequential read per record; the chain detects any content change, any link break and any missing sequence number. Conditional writes make concurrent appends safe without a lock service, and Object Lock makes tampering with recent history infeasible during the retention window.
+
+\textbf{Reconstruction.} Exhaustive matching is $O(N^2)$ in views; dense stereo costs $O(P)$ per selected pair for $P$ pixels, and silhouette carving costs $O(R^3 V)$ for a grid of resolution $R$ and $V$ views. These costs are acceptable for the small captures the system targets and are the reason the worker uses a bounded number of image pairs and a $121^3$ carving grid rather than a dense volumetric sweep.
+
+\begin{table}[t]
+\caption{Dominant costs of pipeline stages}
+\label{tab:complexity}
+\centering
+\renewcommand{\arraystretch}{1.1}
+\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{2.3cm}@{}}
+\toprule
+Stage & Dominant cost & Bound / guard \\
+\midrule
+Feature matching & $O(N^2)$ pairs & small $N$; 900\,s cap \\
+Dense stereo & $O(P)$ per pair & $\le 28$ pairs, 1280\,px \\
+Silhouette carving & $O(R^3V)$ & $R=121$, $\le 28$ views \\
+Poisson meshing & depth 8 octree & outlier + gap trim \\
+Ladder build & 4 transforms & decimation + SH filter \\
+Audit verify & $O(n)$ hashes & sequential \\
+Tiering & $O(\text{objects})$ & windowed hit counts \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Observed Behaviour}
+The worker documentation records a concrete timing from development: on CPU, with full colour detail, converting a 20{,}000-splat test file to the largest rung took about six minutes, which is why the GPU path is recommended for real scans with hundreds of thousands of splats. This is a single datapoint, not a benchmark, but it confirms the expected cost structure: ladder construction is the dominant offline expense, and it is amortised because the ladder is built once and served many times.
+
+\subsection{Threats to Validity}
+The device-memory hint is not available in every browser and is treated as a default when absent, so the gate is a heuristic rather than a guarantee. The system is a visual presentation tool, not a metric survey; the heritage literature explicitly cautions that low-cost Gaussian splatting is not accurate enough for measurement~\cite{clini2024}, and \system{} keeps the immutable original so that a proper survey can be produced later. The provenance invariant checks that a citation \emph{exists and is allowed}, not that it \emph{entails} the claim; that judgement remains with the reviewer, which is the intended division of labour. Finally, Object Lock and versioning depend on bucket configuration; when they are unavailable, the dashboard reports the reduced protection rather than pretending it is present.
+
+\section{Discussion and Limitations}
+\system{} deliberately chooses boring, well-understood components: a private object store, presigned requests, JSON metadata and a small polling worker. The novelty is in how those components are composed around two invariants that are usually left implicit---\emph{deliver the best scene the current visitor can afford} and \emph{never present a claim without a recorded evidence status}. The first is enforced by measuring the network instead of guessing it, and the second by validating content instead of trusting a prompt.
+
+The design has clear limits. Reconstruction from a handful of phone photos cannot match a dedicated survey, and the silhouette path needs a still, textured object with adequate angular coverage. The quality ladder is static per place; it is not re-optimised from aggregate demand, although the tiering data would make that possible. The viewer depends on a browser that supports the engine and, for offline use, a service worker. Narration audio is synthesised, which is appropriate for scale but lacks the warmth of a recorded interview; the data model already supports interview sources and recorded stories, so a hybrid is a natural next step.
+
+\section{Conclusion and Future Work}
+We presented \system, a low-cost, mobile-first pipeline that turns ordinary phone captures into adaptive 3D Gaussian splatting tours with evidence-grounded narration and a verifiable lifecycle. The system contributes a view-time adaptive ladder, a provenance model enforced as an invariant, human-in-the-loop generation that cannot publish on its own, a cross-runtime hash-chained audit log, and demand-driven per-level storage tiering. The design is deliberately small enough to run on a free GPU and a private bucket, yet it closes gaps that are usually left open in heritage digitisation: delivery to modest phones, and the traceability of what a site's story actually rests on.
+
+Future work has four directions: (i) re-optimising the ladder from measured rung demand rather than a fixed configuration; (ii) adding recorded oral-history audio alongside synthesised narration, with the same per-claim labels; (iii) extending the provenance validator with entailment checks that assist, but never replace, the reviewer; and (iv) evaluating perceptual quality and first-frame time per rung across a wider range of devices and networks, using the telemetry protocol described here.
+
+\section*{Acknowledgment}
+The authors thank the Computer Graphics and Virtual Reality Laboratory, Department of Computer Science, R V College of Engineering, for guidance and support.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

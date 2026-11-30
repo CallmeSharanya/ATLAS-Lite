@@ -23,7 +23,7 @@
     "eslint-config-next": "^16.4.3",
     "leaflet": "^1.9.4",
     "motion": "^14.10.0",
-    "next": "^16.4.3",
+    "next": "^16.4.6",
     "playcanvas": "^2.23.3",
     "postcss": "^8.5.32",
     "react": "^19.3.1",
