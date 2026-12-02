@@ -11,6 +11,7 @@ import {
   OrientationEditor,
   SourcesEditor,
 } from "@/components/admin/Editors";
+import { StoryReview } from "@/components/admin/StoryReview";
 import { adminFetch, AdminRequestError, getAdminToken } from "@/lib/adminClient";
 import type { NarrationWithAudio, PlacePackage } from "@/lib/content";
 import type { Hotspot, Narration, Source } from "@/lib/narration";
@@ -126,6 +127,7 @@ export default function AdminPlacePage() {
             </div>
           </>
         )}
+        {(meta.status === "ready" || meta.pending_refinement) && <StoryReview placeId={id} />}
       </aside>
     </main>
   );

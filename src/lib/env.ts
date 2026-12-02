@@ -39,7 +39,6 @@ interface Env {
   AWS_ACCESS_KEY_ID: string;
   AWS_SECRET_ACCESS_KEY: string;
   S3_BUCKET: string;
-  UPLOAD_CODE: string;
   ADMIN_TOKEN: string;
   NEARBY_RADIUS_M: number;
   DUPLICATE_RADIUS_M: number;
@@ -58,7 +57,6 @@ function loadEnv(): Env {
     AWS_ACCESS_KEY_ID: requireEnv("AWS_ACCESS_KEY_ID"),
     AWS_SECRET_ACCESS_KEY: requireEnv("AWS_SECRET_ACCESS_KEY"),
     S3_BUCKET: requireEnv("S3_BUCKET"),
-    UPLOAD_CODE: requireEnv("UPLOAD_CODE"),
     ADMIN_TOKEN: requireEnv("ADMIN_TOKEN"),
   };
 
@@ -77,7 +75,6 @@ function loadEnv(): Env {
     AWS_ACCESS_KEY_ID: required.AWS_ACCESS_KEY_ID,
     AWS_SECRET_ACCESS_KEY: required.AWS_SECRET_ACCESS_KEY,
     S3_BUCKET: required.S3_BUCKET,
-    UPLOAD_CODE: required.UPLOAD_CODE,
     ADMIN_TOKEN: required.ADMIN_TOKEN,
     NEARBY_RADIUS_M: parseInt(optionalEnv("NEARBY_RADIUS_M", "75"), 10),
     DUPLICATE_RADIUS_M: parseInt(optionalEnv("DUPLICATE_RADIUS_M", "30"), 10),

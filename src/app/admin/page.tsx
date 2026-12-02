@@ -13,6 +13,8 @@ type AdminPlace = {
   status: string;
   created_at: string;
   error: string | null;
+  source_type?: string;
+  pending_stories?: number;
 };
 
 export default function AdminPage() {
@@ -161,7 +163,15 @@ export default function AdminPage() {
                         <div className="font-mono text-xs text-[#8a9b90]">{place.id}</div>
                         {place.error && <div className="mt-1 text-xs text-[#8f3428]">{place.error}</div>}
                       </td>
-                      <td className="px-4 py-3">{place.status}</td>
+                      <td className="px-4 py-3">
+                        <div>{place.status}</div>
+                        <div className="text-xs text-[#8a9b90]">{place.source_type === "ply" ? "Scaniverse splat" : place.source_type === "video" ? "Video mesh" : place.source_type === "images" ? "Photo mesh" : ""}</div>
+                        {Boolean(place.pending_stories) && (
+                          <Link href={`/admin/${place.id}`} className="mt-1 inline-block rounded-full bg-[#fff6dc] px-2 py-0.5 text-xs font-bold text-[#7a5a00]">
+                            {place.pending_stories} to review
+                          </Link>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-[#6d7f73]">{new Date(place.created_at).toLocaleString()}</td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap gap-3 font-bold">

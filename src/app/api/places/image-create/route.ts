@@ -6,7 +6,6 @@ import {
   generatePlaceId,
   PlaceAuthError,
   PlaceInputError,
-  requireUploadCode,
   savePlace,
 } from "@/lib/places";
 
@@ -15,7 +14,6 @@ import { env } from "@/lib/env";
 export const runtime = "nodejs";
 export async function POST(request: Request) {
   try {
-    requireUploadCode(request.headers.get("x-upload-code"));
     const body = await request.json();
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new PlaceInputError("Provide a reconstruction request.");
@@ -49,6 +47,7 @@ export async function POST(request: Request) {
       capture_mode: inside ? "inside" : undefined,
       image_count: video ? undefined : imageCount,
       object_reconstruction: objectReconstruction,
+      ...(objectReconstruction ? {} : { listed_at: new Date().toISOString() }),
       created_at: new Date().toISOString(),
       orientation_euler_deg: [0, 0, 0], error: null,
     });

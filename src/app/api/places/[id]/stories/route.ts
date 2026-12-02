@@ -1,26 +1,24 @@
+/**
+ * GET  /api/places/{id}/stories          stories visitors may see (pending + approved)
+ * GET  /api/places/{id}/stories?review=1 every story, rejected too (admin)
+ * GET  /api/places/{id}/stories?audio=<story-id>  the story's recording
+ * POST /api/places/{id}/stories          add a story (anyone); saved as pending
+ *
+ * Pending stories are shown to visitors labelled Unverified until an admin
+ * approves or rejects them (PATCH /api/places/{id}/stories/{storyId}).
+ */
+
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { randomUUID } from "node:crypto";
-import { checkPlaceId, errorResponse } from "@/lib/api";
-import { getPlace, PlaceInputError, PlaceNotFoundError, PlaceStateError, requireUploadCode } from "@/lib/places";
-import { getBucket, getClient, getJson, listAllKeys, putJson } from "@/lib/s3";
-import type { Story, StoryPoint } from "@/lib/stories";
+import { appendAudit } from "@/lib/audit";
+import { errorResponse } from "@/lib/api";
+import { PlaceInputError, PlaceNotFoundError, requireAdminToken } from "@/lib/places";
+import { getBucket, getClient } from "@/lib/s3";
+import { getStory, readStories, saveStory, STORY_ID_RE, storyPrefix as prefix, storyViewFor as storyView } from "@/lib/storyStore";
+import { storyStatus, visibleStories, type Story, type StoryPoint } from "@/lib/stories";
 
 export const runtime = "nodejs";
 const maxAudio = 2 * 1024 * 1024;
-
-async function storyView(id: string) {
-  checkPlaceId(id);
-  const place = await getPlace(id);
-  if (!place) throw new PlaceNotFoundError();
-  if (place.status !== "ready" && !place.pending_refinement) throw new PlaceStateError("This scene is still processing.");
-  const manifest = await getJson<{ kind?: string }>(`places/${id}/pkg/${place.manifest_file ?? "manifest.json"}`);
-  if (manifest?.kind !== "mesh" && manifest?.kind !== "panorama") throw new PlaceStateError("Stories are available on generated models and panoramas.");
-  return manifest.kind;
-}
-
-function prefix(id: string) {
-  return `places/${id}/content/stories/`;
-}
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -28,9 +26,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const view = await storyView(id);
     const audioId = new URL(request.url).searchParams.get("audio");
     if (audioId !== null) {
-      if (!/^[0-9a-f-]{36}$/.test(audioId)) throw new PlaceNotFoundError();
-      const story = await getJson<Story>(prefix(id) + audioId + ".json");
-      if (!story?.audioType || story.view !== view) throw new PlaceNotFoundError();
+      if (!STORY_ID_RE.test(audioId)) throw new PlaceNotFoundError();
+      const story = await getStory(id, audioId);
+      if (!story?.audioType || story.view !== view || storyStatus(story) === "rejected") throw new PlaceNotFoundError();
       const range = request.headers.get("range");
       const asset = await getClient().send(new GetObjectCommand({
         Bucket: getBucket(), Key: prefix(id) + audioId + ".audio",
@@ -42,11 +40,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       if (asset.ContentLength !== undefined) headers.set("Content-Length", String(asset.ContentLength));
       return new Response(asset.Body.transformToWebStream(), { status: asset.ContentRange ? 206 : 200, headers });
     }
-    const keys = (await listAllKeys(prefix(id))).filter((key) => key.endsWith(".json"));
-    const stories: Story[] = [];
-    for (let i = 0; i < keys.length; i += 25) {
-      const batch = await Promise.all(keys.slice(i, i + 25).map((key) => getJson<Story>(key)));
-      stories.push(...batch.filter((story): story is Story => story?.view === view));
+    const all = await readStories(id, view);
+    let stories = visibleStories(all);
+    if (new URL(request.url).searchParams.get("review") === "1") {
+      requireAdminToken(request.headers.get("x-admin-token"));
+      stories = all;
     }
     return Response.json(stories, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
@@ -77,7 +75,6 @@ async function contribution(request: Request) {
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    requireUploadCode(request.headers.get("x-upload-code"));
     const { id } = await params;
     const view = await storyView(id);
     const form = await contribution(request);
@@ -111,13 +108,22 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!text && !bytes) throw new PlaceInputError("Write a story or record your voice.");
     const story: Story = {
       id: randomUUID(), label, title, text, position: position as StoryPoint, view,
+      status: "pending",
+      created_at: new Date().toISOString(),
+      ...(form.get("ai_assisted") === "1" ? { ai_assisted: true } : {}),
       ...(label === "documented" ? { source } : {}),
       ...(audioType ? { audioType } : {}),
     };
     if (bytes) await getClient().send(new PutObjectCommand({
       Bucket: getBucket(), Key: prefix(id) + story.id + ".audio", Body: bytes, ContentType: audioType,
     }));
-    await putJson(prefix(id) + story.id + ".json", story);
+    await saveStory(id, story);
+    await appendAudit({
+      actor: "uploader",
+      action: "story.submitted",
+      place_id: id,
+      details: { story: story.id, view, label, has_audio: Boolean(audioType), ai_assisted: Boolean(story.ai_assisted) },
+    });
     return Response.json(story, { status: 201 });
   } catch (error) {
     return errorResponse(error, "Could not publish the story.");

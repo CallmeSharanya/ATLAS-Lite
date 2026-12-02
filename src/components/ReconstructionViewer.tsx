@@ -1,5 +1,6 @@
 "use client";
 
+import { storyStatus } from "@/lib/stories";
 import { useEffect, useRef, useState } from "react";
 import { createMeshPicker } from "./meshStoryPicker";
 import type { StoryControls } from "@/lib/stories";
@@ -278,7 +279,7 @@ export default function SplatViewer({
   return (
     <div className={`relative h-full w-full overflow-hidden bg-slate-900 ${className ?? ""}`}>
       <canvas ref={canvasRef} className={`block h-full w-full touch-none ${stories?.placing ? "cursor-crosshair" : ""}`} />
-      {stories?.pins.map((pin) => <button key={pin.id} hidden ref={(node) => { if (node) markers.current.set(pin.id, node); else markers.current.delete(pin.id); }} type="button" aria-label={pin.title} title={pin.title} onClick={() => stories.onOpen(pin.id)} className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-gold-soft p-2 text-xs font-bold text-night shadow">♪</button>)}
+      {stories?.pins.map((pin) => <button key={pin.id} hidden ref={(node) => { if (node) markers.current.set(pin.id, node); else markers.current.delete(pin.id); }} type="button" aria-label={storyStatus(pin) === "approved" ? pin.title : pin.title + " (unverified)"} title={pin.title} onClick={() => stories.onOpen(pin.id)} className={"absolute grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 text-sm font-bold shadow " + (storyStatus(pin) === "approved" ? "border-white bg-gold-soft text-night" : "border-dashed border-gold-soft bg-night/80 text-gold-pale")}>♪</button>)}
 
       <div className="pointer-events-none absolute left-3 top-3 rounded-lg bg-black/60 px-3 py-2 text-sm text-white shadow-lg">
         {loading && loadMs === null && !error ? (

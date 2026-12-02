@@ -1,12 +1,11 @@
 import { checkPlaceId, errorResponse } from "@/lib/api";
-import { invalidatePlacesCache, PlaceInputError, PlaceNotFoundError, PlaceStateError, requireUploadCode, type PlaceMeta } from "@/lib/places";
+import { invalidatePlacesCache, PlaceInputError, PlaceNotFoundError, PlaceStateError, type PlaceMeta } from "@/lib/places";
 import { getJson, getJsonWithEtag, putJson } from "@/lib/s3";
 
 export const runtime = "nodejs";
 
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    requireUploadCode(request.headers.get("x-upload-code"));
     const { id } = await params;
     checkPlaceId(id);
     const body = await request.json();

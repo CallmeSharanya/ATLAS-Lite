@@ -53,6 +53,11 @@ export type SplatViewerProps = {
   author?: boolean;
   /** Receives a function that returns the current orbit pivot in world space. */
   onPivotReady?: (getPivot: () => [number, number, number]) => void;
+  /**
+   * With author mode: the crosshair can be dragged (or the scene tapped) onto
+   * a spot, and a "Pin here" button gives the 3D point of the scan under it.
+   */
+  onPin?: (point: [number, number, number]) => void;
   /** Called when the first rung cannot be loaded (for example an expired link). */
   onLoadError?: (message: string) => void;
   /** Called once per load with the metrics (the place page reports downloaded rungs). */
@@ -135,6 +140,7 @@ export default function SplatViewer({
   onHotspotClick,
   author = false,
   onPivotReady,
+  onPin,
   onLoadError,
   onMetrics,
   onFirstFrame,
@@ -147,6 +153,11 @@ export default function SplatViewer({
   const hotspotRefs = useRef(new Map<string, HTMLButtonElement>());
   const hotspotsRef = useRef<Hotspot[]>(hotspots);
   const splatEntityRef = useRef<import("playcanvas").Entity | null>(null);
+  const splatAssetRef = useRef<import("playcanvas").Asset | null>(null);
+  const pickRef = useRef<((x: number, y: number) => [number, number, number] | null) | null>(null);
+  const [cross, setCross] = useState<{ x: number; y: number } | null>(null);
+  const draggingCross = useRef(false);
+  const draggable = author && Boolean(onPin);
   const orientationRef = useRef(orientation_euler_deg);
   const startViewRef = useRef(startView);
   startViewRef.current = startView;
@@ -166,6 +177,32 @@ export default function SplatViewer({
   const ladderKey = ladder.map((rung) => `${rung.id}|${rung.url}`).join(",");
   const ladderRef = useRef(ladder);
   ladderRef.current = ladder;
+
+  // While pinning, a tap on the scene (not a drag) moves the crosshair there.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!draggable || !canvas) return;
+    let start: [number, number] | null = null;
+    const down = (event: PointerEvent) => {
+      start = [event.clientX, event.clientY];
+    };
+    const up = (event: PointerEvent) => {
+      if (!start || Math.hypot(event.clientX - start[0], event.clientY - start[1]) > 6) return;
+      const rect = canvas.getBoundingClientRect();
+      setCross({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+      start = null;
+    };
+    canvas.addEventListener("pointerdown", down);
+    canvas.addEventListener("pointerup", up);
+    return () => {
+      canvas.removeEventListener("pointerdown", down);
+      canvas.removeEventListener("pointerup", up);
+    };
+  }, [draggable]);
+
+  useEffect(() => {
+    if (!draggable) setCross(null);
+  }, [draggable]);
 
   // Re-orient the current splat without reloading it.
   const [rotX, rotY, rotZ] = orientation_euler_deg;
@@ -223,6 +260,46 @@ export default function SplatViewer({
         camera.setPosition(0, 0, 5);
         viewerApp.root.addChild(camera);
         viewerApp.start();
+
+        // Find the scan's surface under a screen point (CSS pixels in the
+        // viewer): project every splat centre, keep those within a few pixels
+        // of the point, and take a near-front one (skipping stray floaters).
+        const viewProjection = new pc.Mat4();
+        const pickPoint = new pc.Vec3();
+        pickRef.current = (x, y) => {
+          const entity = splatEntityRef.current;
+          const resource = splatAssetRef.current?.resource as
+            | { centers?: Float32Array | null; gsplatData?: { getCenters?: () => Float32Array } }
+            | undefined;
+          const lens = camera.camera;
+          if (!entity || !resource || !lens) return null;
+          const centers = resource.centers ?? resource.gsplatData?.getCenters?.() ?? null;
+          if (!centers || centers.length < 3) return null;
+          const width = canvas.clientWidth;
+          const height = canvas.clientHeight;
+          viewProjection.mul2(lens.projectionMatrix, lens.viewMatrix).mul(entity.getWorldTransform());
+          const m = viewProjection.data;
+          const radius = 14;
+          const hits: number[] = [];
+          const depths: number[] = [];
+          for (let index = 0; index < centers.length; index += 3) {
+            const px = centers[index], py = centers[index + 1], pz = centers[index + 2];
+            const w = m[3] * px + m[7] * py + m[11] * pz + m[15];
+            if (w <= 0) continue;
+            const sx = ((m[0] * px + m[4] * py + m[8] * pz + m[12]) / w * 0.5 + 0.5) * width;
+            if (Math.abs(sx - x) > radius) continue;
+            const sy = (0.5 - (m[1] * px + m[5] * py + m[9] * pz + m[13]) / w * 0.5) * height;
+            if (Math.abs(sy - y) > radius) continue;
+            hits.push(index);
+            depths.push(w);
+          }
+          if (hits.length === 0) return null;
+          const order = depths.map((_, i) => i).sort((a, b) => depths[a] - depths[b]);
+          const chosen = hits[order[Math.min(order.length - 1, Math.floor(order.length * 0.15))]];
+          pickPoint.set(centers[chosen], centers[chosen + 1], centers[chosen + 2]);
+          entity.getWorldTransform().transformPoint(pickPoint, pickPoint);
+          return [pickPoint.x, pickPoint.y, pickPoint.z];
+        };
 
         // Keep hotspot buttons over their 3D positions every frame.
         const world = new pc.Vec3();
@@ -313,6 +390,7 @@ export default function SplatViewer({
 
         const firstEntity = showRung(first.asset);
         splatEntityRef.current = firstEntity;
+        splatAssetRef.current = first.asset;
         setCurrentRung(firstRung.id);
 
         // Frame the splat. Prefer the worker's start view (the dense core of the
@@ -380,6 +458,7 @@ export default function SplatViewer({
             firstEntity.destroy();
             first.asset.unload();
             splatEntityRef.current = betterEntity;
+            splatAssetRef.current = better.asset;
             finalRung = ladderNow[chosen].id;
             setCurrentRung(finalRung);
             fullQualityMs = performance.now() - started;
@@ -417,6 +496,8 @@ export default function SplatViewer({
       disposed = true;
       resizeObserver?.disconnect();
       splatEntityRef.current = null;
+      splatAssetRef.current = null;
+      pickRef.current = null;
       try {
         for (const item of loaded) {
           item.asset.unload();
@@ -462,7 +543,7 @@ export default function SplatViewer({
         ))}
       </div>
 
-      {author && (
+      {author && !draggable && (
         <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" aria-hidden>
           <div className="relative size-10">
             <div className="absolute left-1/2 top-0 h-full w-0.5 -translate-x-1/2 bg-white/90 shadow" />
@@ -470,6 +551,74 @@ export default function SplatViewer({
           </div>
         </div>
       )}
+
+      {draggable && (() => {
+        const box = containerRef.current;
+        const width = box?.clientWidth ?? 0;
+        const height = box?.clientHeight ?? 0;
+        const at = cross ?? { x: width / 2, y: height / 2 };
+        const below = at.y < height - 120;
+        const move = (event: { clientX: number; clientY: number }) => {
+          const rect = box?.getBoundingClientRect();
+          if (!rect) return;
+          setCross({
+            x: Math.min(Math.max(event.clientX - rect.left, 8), rect.width - 8),
+            y: Math.min(Math.max(event.clientY - rect.top, 8), rect.height - 8),
+          });
+        };
+        return (
+          <>
+            <div
+              role="slider"
+              aria-label="Crosshair: drag onto the spot to pin"
+              aria-valuetext={`${Math.round(at.x)}, ${Math.round(at.y)}`}
+              tabIndex={0}
+              onPointerDown={(event) => {
+                event.stopPropagation();
+                draggingCross.current = true;
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={(event) => {
+                if (draggingCross.current) move(event);
+              }}
+              onPointerUp={(event) => {
+                draggingCross.current = false;
+                event.currentTarget.releasePointerCapture(event.pointerId);
+              }}
+              onKeyDown={(event) => {
+                const step = event.shiftKey ? 20 : 5;
+                const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
+                if (!delta) return;
+                event.preventDefault();
+                setCross({ x: Math.min(Math.max(at.x + delta[0], 8), width - 8), y: Math.min(Math.max(at.y + delta[1], 8), height - 8) });
+              }}
+              className="absolute z-10 grid size-14 -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none place-items-center rounded-full border-2 border-dashed border-white/70 bg-black/20 active:cursor-grabbing"
+              style={{ left: at.x, top: at.y }}
+            >
+              <div className="pointer-events-none relative size-8" aria-hidden>
+                <div className="absolute left-1/2 top-0 h-full w-0.5 -translate-x-1/2 bg-white shadow" />
+                <div className="absolute left-0 top-1/2 h-0.5 w-full -translate-y-1/2 bg-white shadow" />
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const point = pickRef.current?.(at.x, at.y);
+                if (point) {
+                  setNotice(null);
+                  onPin?.(point.map((value) => Number(value.toFixed(4))) as [number, number, number]);
+                } else {
+                  setNotice("No part of the scan under the crosshair. Drag it onto the scan.");
+                }
+              }}
+              className="btn-gold absolute z-10 -translate-x-1/2 whitespace-nowrap shadow-lg"
+              style={{ left: Math.min(Math.max(at.x, 70), width - 70), top: below ? at.y + 40 : at.y - 92 }}
+            >
+              Pin here
+            </button>
+          </>
+        );
+      })()}
 
       {(status || error || notice) && (
         <div className="pointer-events-none absolute left-3 top-3 max-w-[80%] rounded-lg bg-black/60 px-3 py-2 text-sm text-white shadow-lg">

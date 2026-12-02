@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
-import { getPlace, PlaceAuthError, PlaceInputError, PlaceNotFoundError, PlaceStateError, requireUploadCode, savePlace, videoUploadKey } from "@/lib/places";
+import { getPlace, PlaceAuthError, PlaceInputError, PlaceNotFoundError, PlaceStateError, savePlace, videoUploadKey } from "@/lib/places";
 import { headObject } from "@/lib/s3";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    requireUploadCode(request.headers.get("x-upload-code"));
     const { id } = await params;
     const place = await getPlace(id);
     if (!place) throw new PlaceNotFoundError();

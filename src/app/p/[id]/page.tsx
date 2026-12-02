@@ -5,6 +5,8 @@ import dynamic from "next/dynamic";
 import { useParams, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import ReconstructionPage from "@/components/ReconstructionPage";
+import StoryExperience from "@/components/StoryExperience";
+import { storyStatus } from "@/lib/stories";
 import { NarrationSheet } from "@/components/NarrationSheet";
 import { SaveOfflineButton } from "@/components/SaveOfflineButton";
 import { AnimatePresence, motion } from "motion/react";
@@ -13,6 +15,7 @@ import { PlaceIntro } from "@/components/poster/PlaceIntro";
 import { PosterFooter } from "@/components/poster/PosterFooter";
 import { PosterNav } from "@/components/poster/PosterNav";
 import { PosterTitle } from "@/components/poster/PosterTitle";
+import { StageList } from "@/components/poster/ScanStatus";
 import { paletteFor } from "@/components/poster/palette";
 import { PHOTOS } from "@/components/poster/photos";
 import type { PlacePackage } from "@/lib/content";
@@ -29,11 +32,7 @@ type Place = {
   status: "awaiting_upload" | "uploaded" | "processing" | "ready" | "failed";
 };
 
-const stages = [
-  { key: "uploaded", label: "Uploaded", copy: "Your scan is safely received." },
-  { key: "processing", label: "Processing", copy: "We are preparing the 3D scene." },
-  { key: "ready", label: "Ready", copy: "Your place is ready to explore." },
-] as const;
+const STORY_PREFIX = "story:";
 
 function PlacePage() {
   const { id } = useParams<{ id: string }>();
@@ -140,21 +139,43 @@ function PlacePage() {
     const budget = Number(searchParams.get("budget"));
     return (
       <main className="fixed inset-0 bg-[#140e0c]">
-        <SplatViewer
-          rungs={pkg.manifest.rungs.map((rung) => ({ ...rung, url: rung.url ?? "" }))}
-          mode={searchParams.get("mode") ?? "adaptive"}
-          budgetSec={Number.isFinite(budget) && budget > 0 ? budget : 8}
-          debug={searchParams.get("debug") === "1"}
-          orientation_euler_deg={pkg.meta.orientation_euler_deg}
-          hotspots={pkg.hotspots}
-          activeHotspotId={activeHotspot}
-          onHotspotClick={setActiveHotspot}
-          onLoadError={handleLoadError}
-          metricsLabel={id}
-          onMetrics={reportAccess}
-          onFirstFrame={handleFirstFrame}
-          startView={pkg.manifest.view}
-        />
+        <StoryExperience id={id} view="splat" layout="overlay">
+          {(stories) => (
+            <>
+              <SplatViewer
+                rungs={pkg.manifest.rungs.map((rung) => ({ ...rung, url: rung.url ?? "" }))}
+                mode={searchParams.get("mode") ?? "adaptive"}
+                budgetSec={Number.isFinite(budget) && budget > 0 ? budget : 8}
+                debug={searchParams.get("debug") === "1"}
+                orientation_euler_deg={pkg.meta.orientation_euler_deg}
+                hotspots={[
+                  ...pkg.hotspots,
+                  ...stories.pins.map((pin) => ({
+                    id: STORY_PREFIX + pin.id,
+                    label: storyStatus(pin) === "approved" ? pin.title : pin.title + " · unverified",
+                    position: pin.position,
+                  })),
+                ]}
+                activeHotspotId={activeHotspot}
+                onHotspotClick={(hotspotId) => {
+                  if (hotspotId.startsWith(STORY_PREFIX)) {
+                    setActiveHotspot(null);
+                    stories.onOpen(hotspotId.slice(STORY_PREFIX.length));
+                  } else {
+                    setActiveHotspot(hotspotId);
+                  }
+                }}
+                author={stories.placing}
+                onPin={stories.onPlace}
+                onLoadError={handleLoadError}
+                metricsLabel={id}
+                onMetrics={reportAccess}
+                onFirstFrame={handleFirstFrame}
+                startView={pkg.manifest.view}
+              />
+            </>
+          )}
+        </StoryExperience>
 
         {/* running head: place name and save-for-offline */}
         <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 bg-gradient-to-b from-[#140e0c]/75 to-transparent p-4 pb-14 sm:p-6">
@@ -177,14 +198,14 @@ function PlacePage() {
           </div>
         </div>
 
-        {pkg.hotspots.length > 0 && !hotspot && sceneShown && (
+        {!hotspot && sceneShown && (
           <motion.p
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 1.2, delay: 0.8 }}
-            className="pointer-events-none absolute inset-x-0 bottom-6 z-10 px-6 text-center serif-italic text-xl text-cream [text-shadow:0_2px_10px_rgba(0,0,0,0.7)]"
+            className="pointer-events-none absolute inset-x-0 bottom-24 z-10 px-6 text-center serif-italic text-lg sm:bottom-8 sm:text-xl text-cream [text-shadow:0_2px_10px_rgba(0,0,0,0.7)]"
           >
-            Drag to walk around · tap a glowing spot to hear its story
+            Drag to walk around · tap a glowing spot for its story
           </motion.p>
         )}
 
@@ -223,8 +244,6 @@ function PlacePage() {
     );
   }
 
-  const currentIndex =
-    place?.status === "awaiting_upload" ? -1 : stages.findIndex((stage) => stage.key === place?.status);
   const palette = paletteFor(id);
 
   return (
@@ -280,40 +299,7 @@ function PlacePage() {
                   </Link>
                 </div>
               ) : (
-                <section className="mt-10 space-y-3">
-                  {stages.map((stage, index) => {
-                    const complete = index < currentIndex;
-                    const active = index === currentIndex;
-                    return (
-                      <motion.div
-                        key={stage.key}
-                        initial={{ opacity: 0, x: -16 }}
-                        animate={{ opacity: 1, x: 0 }}
-                        transition={{ duration: 0.7, delay: 0.3 + index * 0.12, ease: [0.22, 1, 0.36, 1] }}
-                        className={`flex items-center gap-5 rounded-[22px] border p-5 backdrop-blur-sm ${
-                          active ? "border-gold-soft/80 bg-night/60" : "border-cream/15 bg-night/40"
-                        }`}
-                      >
-                        <span
-                          className={`poster-title grid size-14 shrink-0 place-items-center rounded-full text-2xl ${
-                            complete || active ? "bg-gold-soft text-night" : "border border-cream/30 text-cream/60"
-                          } ${active && !complete ? "animate-pulse" : ""}`}
-                        >
-                          {complete ? "✓" : String(index + 1).padStart(2, "0")}
-                        </span>
-                        <div>
-                          <h2 className={`poster-title text-3xl ${active || complete ? "text-gold-pale" : "text-cream/60"}`}>
-                            {stage.label}
-                          </h2>
-                          <p className="serif-italic mt-1 text-lg opacity-85">
-                            {active ? stage.copy : complete ? "Done." : "Coming next."}
-                          </p>
-                        </div>
-                      </motion.div>
-                    );
-                  })}
-                  {!finished && <p className="eyebrow pt-3 opacity-60">This page checks for updates every 5 seconds</p>}
-                </section>
+                <StageList status={place.status} />
               )}
             </>
           )}

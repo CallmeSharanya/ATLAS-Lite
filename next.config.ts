@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Dev only: let a phone on the same Wi-Fi (or an https tunnel) load the dev
+  // server's scripts. Has no effect on a production build.
+  allowedDevOrigins: ["192.168.*.*", "*.trycloudflare.com"],
   images: {
     // Large photo backgrounds: allow sharper resized copies than the default 75.
     qualities: [75, 85, 90],
