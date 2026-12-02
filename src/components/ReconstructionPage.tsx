@@ -7,6 +7,7 @@ import { Photo } from "@/components/poster/Photo";
 import { PosterFooter } from "@/components/poster/PosterFooter";
 import { PosterNav } from "@/components/poster/PosterNav";
 import { PHOTOS } from "@/components/poster/photos";
+import { ScanStatusPage, StageList } from "@/components/poster/ScanStatus";
 import ReconstructionViewer from "@/components/ReconstructionViewer";
 import StoryExperience from "@/components/StoryExperience";
 import RefineModel from "@/components/RefineModel";
@@ -96,13 +97,13 @@ export default function PlaceStatusPage() {
   const insideMode = place?.capture_mode === "inside";
   const uploadPage = reconstruction ? "/reconstruct" : "/scan";
 
-  async function updateListing(code: string, listed: boolean) {
+  async function updateListing(listed: boolean) {
     setListingBusy(true);
     setListingError("");
     try {
       const response = await fetch("/api/places/" + encodeURIComponent(id) + "/listing", {
         method: "PUT",
-        headers: { "content-type": "application/json", "x-upload-code": code },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({ listed }),
       });
       const data = await response.json();
@@ -118,6 +119,35 @@ export default function PlaceStatusPage() {
   const showResult = status === "ready" || pendingUpdate;
   const needsPanorama = insideMode && currentViewer && currentViewer.kind !== "panorama";
   const notice = "rounded-xl border border-cream/20 bg-night/80 px-4 py-3 text-sm leading-relaxed text-cream";
+
+  // Until there is a result to show, use the same status poster as Scaniverse scans.
+  if (place && !showResult && !error) {
+    return (
+      <ScanStatusPage id={id} name={place.name} eyebrow={insideMode ? "Inside view status" : "3D model status"}>
+        {place.status === "failed" ? (
+          <div className="mt-8 rounded-[24px] border border-terracotta-deep/60 bg-night/60 p-6 backdrop-blur-sm">
+            <p className="serif-italic text-xl">
+              {place.failure_hint ?? "The 3D model could not be prepared. Please upload it again, or ask the project admin for help."}
+            </p>
+            <Link href={uploadPage} className="btn-gold mt-5">Try another upload</Link>
+          </div>
+        ) : ["awaiting_upload", "awaiting_images"].includes(place.status) ? (
+          <div className="mt-8 rounded-[24px] border border-cream/20 bg-night/60 p-6 backdrop-blur-sm">
+            <p className="serif-italic text-xl">This upload is waiting for its files. Go back to finish uploading.</p>
+            <Link href={uploadPage} className="btn-gold mt-5">Back to upload</Link>
+          </div>
+        ) : (
+          <StageList
+            status={place.status}
+            copy={{
+              uploaded: insideMode ? "Your video is received. Waiting for the panorama worker." : "Your video is safely received.",
+              processing: insideMode ? "Stitching the 360° view." : "Building the 3D model. This can take several minutes.",
+            }}
+          />
+        )}
+      </ScanStatusPage>
+    );
+  }
 
   return (
     <div className="poster-page min-h-dvh">
@@ -202,11 +232,8 @@ export default function PlaceStatusPage() {
                         : "Saving here shows this result and any published stories in the public gallery. Only list content you have permission to share."}</p>
                       <form onSubmit={(event) => {
                         event.preventDefault();
-                        if (!listingBusy) void updateListing(String(new FormData(event.currentTarget).get("code") ?? ""), !place.listed_at);
+                        if (!listingBusy) void updateListing(!place.listed_at);
                       }} className="flex flex-wrap items-end gap-3">
-                        <label className="text-sm font-semibold">Upload code
-                          <input name="code" type="password" required className="mt-1 block min-h-11 max-w-full rounded-lg border border-cream/25 bg-black/25 px-3" />
-                        </label>
                         <button type="submit" disabled={listingBusy} className={place.listed_at ? "btn-ghost" : "btn-gold"}>
                           {listingBusy ? "Saving..." : place.listed_at ? "Remove from Places to Explore" : "Save to Places to Explore"}
                         </button>

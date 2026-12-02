@@ -9,7 +9,6 @@ import {
   PlaceAuthError,
   PlaceInputError,
   publicPlace,
-  requireUploadCode,
   savePlace,
   isStorageConfigurationError,
 } from "@/lib/places";
@@ -52,7 +51,6 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    requireUploadCode(request.headers.get("x-upload-code"));
     const body = await request.json();
     const name = typeof body.name === "string" ? body.name.trim() : "";
     const lat = typeof body.lat === "number" ? body.lat : Number(body.lat);

@@ -1,5 +1,6 @@
 "use client";
 
+import { storyStatus } from "@/lib/stories";
 import { useEffect, useRef, useState } from "react";
 import { createMeshPicker } from "./meshStoryPicker";
 import type { StoryControls } from "@/lib/stories";
@@ -55,6 +56,7 @@ export default function SplatViewer({
   const markers = useRef(new Map<string, HTMLButtonElement>());
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const selectSide = useRef<((side: ReconstructionSide) => void) | null>(null);
+  const facePin = useRef<((point: [number, number, number]) => void) | null>(null);
   const [loadMs, setLoadMs] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -64,6 +66,11 @@ export default function SplatViewer({
   useEffect(() => {
     if (viewSide && loadMs !== null) selectSide.current?.(viewSide);
   }, [viewSide, loadMs]);
+
+  useEffect(() => {
+    const pin = storyRef.current?.pins.find((item) => item.id === stories?.focus);
+    if (pin && loadMs !== null) facePin.current?.(pin.position);
+  }, [stories?.focus, loadMs]);
 
   useEffect(() => {
     let disposed = false;
@@ -193,6 +200,15 @@ export default function SplatViewer({
             const position = new pc.Vec3(...sideDirections[side]).normalize().mulScalar(distance).add(worldCenter);
             controls?.reset(worldCenter, position);
           };
+          // Look at the model from the side the pin is on, so the pin faces the camera.
+          facePin.current = (point) => {
+            const direction = new pc.Vec3(...point).sub(worldCenter);
+            if (direction.length() < 1e-6) direction.set(0, 0, 1);
+            direction.normalize();
+            direction.y += 0.25;
+            const position = direction.normalize().mulScalar(distance).add(worldCenter);
+            controls?.reset(worldCenter, position);
+          };
           if (kind === "mesh" && camera.camera) {
             const lens = camera.camera;
             let pick: ReturnType<typeof createMeshPicker> | undefined;
@@ -278,7 +294,7 @@ export default function SplatViewer({
   return (
     <div className={`relative h-full w-full overflow-hidden bg-slate-900 ${className ?? ""}`}>
       <canvas ref={canvasRef} className={`block h-full w-full touch-none ${stories?.placing ? "cursor-crosshair" : ""}`} />
-      {stories?.pins.map((pin) => <button key={pin.id} hidden ref={(node) => { if (node) markers.current.set(pin.id, node); else markers.current.delete(pin.id); }} type="button" aria-label={pin.title} title={pin.title} onClick={() => stories.onOpen(pin.id)} className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-gold-soft p-2 text-xs font-bold text-night shadow">♪</button>)}
+      {stories?.pins.map((pin) => <button key={pin.id} hidden ref={(node) => { if (node) markers.current.set(pin.id, node); else markers.current.delete(pin.id); }} type="button" aria-label={storyStatus(pin) === "approved" ? pin.title : pin.title + " (unverified)"} title={pin.title} onClick={() => stories.onOpen(pin.id)} className={"absolute grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 text-sm font-bold shadow " + (storyStatus(pin) === "approved" ? "border-white bg-gold-soft text-night" : "border-dashed border-gold-soft bg-night/80 text-gold-pale")}>♪</button>)}
 
       <div className="pointer-events-none absolute left-3 top-3 rounded-lg bg-black/60 px-3 py-2 text-sm text-white shadow-lg">
         {loading && loadMs === null && !error ? (

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { StatusNotice } from "@/components/AtlasShell";
 import { adminFetch, AdminRequestError } from "@/lib/adminClient";
 import type { NarrationWithAudio } from "@/lib/content";
@@ -180,12 +180,21 @@ export function HotspotEditor({
   onChange,
   getPivot,
   llmEnabled,
+  requests,
+  narrationStatus,
+  onWriteNarration,
 }: {
   placeId: string;
   hotspots: Hotspot[];
   onChange: (hotspots: Hotspot[]) => void;
   getPivot: (() => [number, number, number]) | null;
   llmEnabled: boolean;
+  /** Hotspots added on the view (visitor requests to review), listed with these. */
+  requests?: ReactNode;
+  /** English narration state of a crosshair hotspot: approved, draft, or none yet. */
+  narrationStatus?: (hotspotId: string) => "approved" | "draft" | null;
+  /** Open the Narration tab on this hotspot. */
+  onWriteNarration?: (hotspotId: string) => void;
 }) {
   const [label, setLabel] = useState("");
   const [ok, setOk] = useState("");
@@ -241,9 +250,14 @@ export function HotspotEditor({
 
   return (
     <section className="space-y-3">
+      <p className="rounded-xl bg-[#f2f7f3] p-3 text-sm text-[#375247]">
+        <strong>Quickest:</strong> press <strong>Add a hotspot</strong> on the scan, pin the spot and write its
+        narration there (Gemini can draft it and find sources). It is approved at once and the worker makes its audio.
+      </p>
       <p className="text-sm text-[#5f7167]">
-        Orbit until the crosshair sits on the feature (double-tap or right-drag to move the pivot),
-        type a label, then add it.
+        Or use the crosshair: orbit until it sits on the feature (double-tap or right-drag to move the pivot),
+        type a label and add it, then press <strong>Write narration</strong> under it. Without approved narration
+        visitors hear nothing.
       </p>
       <div className="flex gap-2">
         <input
@@ -297,7 +311,8 @@ export function HotspotEditor({
       )}
       <ul className="space-y-2">
         {hotspots.map((hotspot, index) => (
-          <li key={hotspot.id} className="flex items-center gap-2">
+          <li key={hotspot.id} className="space-y-1">
+          <div className="flex items-center gap-2">
             <span className="w-8 font-mono text-xs text-[#8a9b90]">{hotspot.id}</span>
             <input
               className={inputClass}
@@ -313,6 +328,21 @@ export function HotspotEditor({
             >
               Delete
             </button>
+          </div>
+          {onWriteNarration && (
+            <div className="flex items-center gap-2 pl-10 text-xs">
+              <span className={narrationStatus?.(hotspot.id) === "approved" ? "text-[#1f5c4d]" : "text-[#a0521f]"}>
+                {narrationStatus?.(hotspot.id) === "approved"
+                  ? "Narration approved (audio made by the worker)"
+                  : narrationStatus?.(hotspot.id) === "draft"
+                    ? "Narration drafted, not approved: no audio yet"
+                    : "No narration yet: visitors hear nothing"}
+              </span>
+              <button className="font-bold text-[#1f5c4d] underline" onClick={() => onWriteNarration(hotspot.id)}>
+                {narrationStatus?.(hotspot.id) ? "Edit narration" : "Write narration"}
+              </button>
+            </div>
+          )}
           </li>
         ))}
       </ul>
@@ -320,6 +350,16 @@ export function HotspotEditor({
         {dirty ? "Save hotspots" : "Hotspots saved"}
       </button>
       <Feedback ok={ok} error={error} />
+      {requests && (
+        <div className="space-y-2 border-t border-[#dce4dc] pt-4">
+          <h3 className="font-bold">Hotspots added on the view</h3>
+          <p className="text-sm text-[#5f7167]">
+            Visitors&apos; hotspots and narration arrive here as requests, shown to the public as Unverified until you
+            approve them. Each one is marked on the scan; edit, approve or disapprove it here.
+          </p>
+          {requests}
+        </div>
+      )}
     </section>
   );
 }
@@ -470,6 +510,7 @@ export function NarrationEditor({
   llmEnabled,
   onSourcesChange,
   onSaved,
+  initialHotspotId,
 }: {
   placeId: string;
   hotspots: Hotspot[];
@@ -478,8 +519,12 @@ export function NarrationEditor({
   llmEnabled: boolean;
   onSourcesChange: (sources: Source[]) => void;
   onSaved: (narration: Narration) => void;
+  /** Open on this hotspot (from "Write narration" in the Hotspots tab). */
+  initialHotspotId?: string;
 }) {
-  const [hotspotId, setHotspotId] = useState(hotspots[0]?.id ?? "");
+  const [hotspotId, setHotspotId] = useState(
+    initialHotspotId && hotspots.some((hotspot) => hotspot.id === initialHotspotId) ? initialHotspotId : hotspots[0]?.id ?? ""
+  );
   const [language, setLanguage] = useState("en");
   const [reviewer, setReviewer] = useState("");
   const [claims, setClaims] = useState<Claim[]>([]);

@@ -76,5 +76,16 @@ class TieringTests(unittest.TestCase):
         self.assertEqual(ops.raw_class(ready_age_days=5, raw_after_days=1, size=50_000), ops.HOT)
 
 
+class StoryNarrationTests(unittest.TestCase):
+    def test_fingerprint_matches_the_website(self):
+        # Same value as src/lib/storyAudio.test.ts.
+        self.assertEqual(ops.story_narration_fingerprint("Main doorway", "Carved in the 12th century."), "8fc5e3bc2d9aa1b8")
+
+    def test_key_changes_when_text_changes(self):
+        key = ops.story_narration_key("p1", "s1", "Main doorway", "Carved in the 12th century.")
+        self.assertEqual(key, "places/p1/content/stories/s1.narration.8fc5e3bc2d9aa1b8.mp3")
+        self.assertNotEqual(key, ops.story_narration_key("p1", "s1", "Main doorway", "Carved later."))
+
+
 if __name__ == "__main__":
     unittest.main()

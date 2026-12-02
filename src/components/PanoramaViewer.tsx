@@ -1,5 +1,6 @@
 "use client";
 
+import { storyStatus } from "@/lib/stories";
 import { useEffect, useRef, useState } from "react";
 
 import type { StoryControls, StoryPoint } from "@/lib/stories";
@@ -35,6 +36,11 @@ export default function PanoramaViewer({ url, initialYaw = 0, stories }: { url: 
   const markers = useRef(new Map<string, HTMLButtonElement>());
   const refresh = useRef<() => void>(null);
   useEffect(() => { refresh.current?.(); }, [stories?.pins]);
+  const lookAt = useRef<((point: StoryPoint) => void) | null>(null);
+  useEffect(() => {
+    const pin = storyRef.current?.pins.find((item) => item.id === stories?.focus);
+    if (pin) lookAt.current?.(pin.position);
+  }, [stories?.focus]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [message, setMessage] = useState("Loading 360° view…");
 
@@ -110,6 +116,14 @@ export default function PanoramaViewer({ url, initialYaw = 0, stories }: { url: 
         marker.style.top = (1 - y) * 50 + "%";
       }
     }
+
+    lookAt.current = (point) => {
+      yaw = Math.atan2(point[0], point[2]);
+      pitch = Math.max(-1.54, Math.min(1.54, Math.atan2(point[1], Math.hypot(point[0], point[2]))));
+      draw();
+    };
+    const focused = storyRef.current?.pins.find((item) => item.id === storyRef.current?.focus);
+    if (focused) lookAt.current(focused.position);
 
     function rotate(deltaYaw: number, deltaPitch: number) {
       yaw = (yaw + deltaYaw) % (2 * Math.PI);
@@ -225,7 +239,7 @@ export default function PanoramaViewer({ url, initialYaw = 0, stories }: { url: 
   return (
     <div className="relative h-full w-full bg-[#2d2d2a]">
       <canvas ref={canvasRef} className={`block h-full w-full touch-none ${stories?.placing ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"}`} tabIndex={0} aria-label="360 degree view. Drag or use the arrow keys to look around." />
-      {!fallback && stories?.pins.map((pin) => <button key={pin.id} hidden ref={(node) => { if (node) markers.current.set(pin.id, node); else markers.current.delete(pin.id); }} type="button" aria-label={pin.title} title={pin.title} onClick={() => stories.onOpen(pin.id)} className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-gold-soft p-2 text-xs font-bold text-night shadow">&#9834;</button>)}
+      {!fallback && stories?.pins.map((pin) => <button key={pin.id} hidden ref={(node) => { if (node) markers.current.set(pin.id, node); else markers.current.delete(pin.id); }} type="button" aria-label={storyStatus(pin) === "approved" ? pin.title : pin.title + " (unverified)"} title={pin.title} onClick={() => stories.onOpen(pin.id)} className={"absolute grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 text-sm font-bold shadow " + (storyStatus(pin) === "approved" ? "border-white bg-gold-soft text-night" : "border-dashed border-gold-soft bg-night/80 text-gold-pale")}>&#9834;</button>)}
       {fallback && <img src={url} alt="Stitched panorama" className="absolute inset-0 h-full w-full object-contain" onError={() => setMessage("Could not load the panorama image.")} />}
       {message && <p role="status" className="absolute left-3 top-3 rounded bg-black/70 p-2 text-sm text-white">{message}</p>}
     </div>

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
-import { PlaceAuthError, PlaceInputError, requireUploadCode, invalidatePlacesCache, type PlaceMeta } from "@/lib/places";
+import { PlaceAuthError, PlaceInputError, invalidatePlacesCache, type PlaceMeta } from "@/lib/places";
 import { reconstructionSides, type Refinement } from "@/lib/refinements";
 import { getBucket, getClient, getJsonWithEtag, headObject, putJson } from "@/lib/s3";
 
@@ -16,7 +16,6 @@ function imageKeys(id: string, batch: Refinement) {
 
 async function handle(request: Request, id: string, complete: boolean) {
   try {
-    requireUploadCode(request.headers.get("x-upload-code"));
     if (!/^[a-f0-9]{8,32}$/.test(id)) return NextResponse.json({ error: "Model not found." }, { status: 404 });
     const body = await request.json();
     const rebuild = complete && body?.rebuild === true;

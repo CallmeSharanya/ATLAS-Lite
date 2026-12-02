@@ -7,7 +7,6 @@ import {
   PlaceNotFoundError,
   PlaceStateError,
   publicPlace,
-  requireUploadCode,
 } from "@/lib/places";
 
 export const runtime = "nodejs";
@@ -17,7 +16,6 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    requireUploadCode(request.headers.get("x-upload-code"));
     const { id } = await params;
     const place = await completePlaceUpload(id);
     await appendAudit({

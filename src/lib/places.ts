@@ -115,12 +115,6 @@ export function constantTimeEqual(left: string, right: string): boolean {
   );
 }
 
-export function requireUploadCode(value: string | null): void {
-  if (!value || !constantTimeEqual(value, env.UPLOAD_CODE)) {
-    throw new PlaceAuthError();
-  }
-}
-
 export function requireAdminToken(value: string | null): void {
   if (!value || !constantTimeEqual(value, env.ADMIN_TOKEN)) {
     throw new PlaceAuthError("Invalid or missing admin token");
@@ -128,7 +122,7 @@ export function requireAdminToken(value: string | null): void {
 }
 
 export class PlaceAuthError extends Error {
-  constructor(message = "Invalid or missing upload code") {
+  constructor(message = "Not allowed") {
     super(message);
     this.name = "PlaceAuthError";
   }
