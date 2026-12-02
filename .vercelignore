@@ -1,0 +1,16 @@
+# Python worker and local ML artifacts (run separately, not on Vercel)
+worker/
+
+# Local virtualenvs
+.venv/
+venv/
+
+# Docs, papers and slides
+paper_latex/
+docs/
+ppt.pdf
+vcpkg/
+
+# Build output and caches
+.next/
+tsconfig.tsbuildinfo
