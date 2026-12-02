@@ -58,14 +58,15 @@ export async function previewLink(raw: string): Promise<LinkPreview> {
 
 /**
  * Check a source the LLM proposed: keep it only if the page exists and its
- * text mentions the topic (at least two of the keywords). Returns null when
- * the link is dead, blocked, not a web page, or about something else.
+ * text mentions the topic (at least `min` of the keywords, two by default).
+ * Returns null when the link is dead, blocked, not a web page, or about
+ * something else.
  */
-export async function verifyProposedSource(url: string, words: string[]): Promise<LinkPreview | null> {
+export async function verifyProposedSource(url: string, words: string[], min = 2): Promise<LinkPreview | null> {
   try {
     const page = await fetchPage(url);
     if (page.text === null) return null;
-    return pageMentions(`${page.preview.title.toLowerCase()} ${page.text}`, words) ? page.preview : null;
+    return pageMentions(`${page.preview.title.toLowerCase()} ${page.text}`, words, min) ? page.preview : null;
   } catch {
     return null;
   }

@@ -11,8 +11,34 @@ import {
   type StoryPoint,
   type StoryView,
 } from "@/lib/stories";
+import { getAdminToken } from "@/lib/adminClient";
+
+const MALE_VOICE = /\b(ravi|prabhat|hemant|madhur|male|man)\b/i;
+const FEMALE_VOICE = /\b(heera|neerja|veena|swara|kalpana|lekha|aditi|raveena|female|woman)\b/i;
+
+/** An Indian English voice, female where the device says so; null when the device has none. */
+function indianFemaleVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
+  const indian = voices.filter((voice) => voice.lang.replace("_", "-").toLowerCase() === "en-in" && !MALE_VOICE.test(voice.name));
+  return indian.find((voice) => FEMALE_VOICE.test(voice.name)) ?? indian[0] ?? null;
+}
+
+/** The admin's reviewer name saved on this device by the review list. */
+function reviewerName(): string {
+  try {
+    return localStorage.getItem("atlas.reviewer") ?? "";
+  } catch {
+    return "";
+  }
+}
 
 type Idea = { label: string; look_for: string };
+type FoundSources = {
+  text: string;
+  citations: { url: string; title: string }[];
+  searchSuggestionsHtml: string[];
+  /** Pages checked on the server (fallback when web search is unavailable): safe to use directly. */
+  checked?: { url: string; title: string }[];
+};
 
 /** Badge text and colours: pending stories always read "Unverified · awaiting review". */
 function StoryBadge({ story }: { story: Story }) {
@@ -46,12 +72,17 @@ export default function StoryExperience({
   view,
   layout = "inline",
   hidePinList = false,
+  admin = false,
+  onAdded,
   children,
 }: {
   id: string;
   view: StoryView;
   layout?: "inline" | "overlay";
   hidePinList?: boolean;
+  /** Admin page: hotspots are added already approved (sent with the admin token). */
+  admin?: boolean;
+  onAdded?: (story: Story) => void;
   children: (controls: StoryControls) => ReactNode;
 }) {
   const [pins, setPins] = useState<Story[]>([]);
@@ -66,7 +97,8 @@ export default function StoryExperience({
   const [aiAssisted, setAiAssisted] = useState(false);
   const [ideas, setIdeas] = useState<Idea[]>([]);
   const [lookFor, setLookFor] = useState("");
-  const [thinking, setThinking] = useState<"" | "ideas" | "draft">("");
+  const [thinking, setThinking] = useState<"" | "ideas" | "draft" | "sources">("");
+  const [found, setFound] = useState<FoundSources | null>(null);
   const [clip, setClip] = useState<Blob | null>(null);
   const [preview, setPreview] = useState("");
   const [asking, setAsking] = useState(false);
@@ -170,6 +202,8 @@ export default function StoryExperience({
     }
   }
 
+  // Fallback only, until the worker's narration audio exists: read with the device's
+  // voice, preferring an Indian English female voice like the narration audio.
   function speak(entry: Story) {
     if (!window.speechSynthesis) {
       setMessage("Read-aloud is unavailable in this browser.");
@@ -177,7 +211,11 @@ export default function StoryExperience({
     }
     window.speechSynthesis.cancel();
     const prefix = storyStatus(entry) === "approved" ? STORY_LABELS[entry.label] : "Unverified story";
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(prefix + ". " + entry.title + ". " + entry.text));
+    const utterance = new SpeechSynthesisUtterance(prefix + ". " + entry.title + ". " + entry.text);
+    utterance.lang = "en-IN";
+    const voice = indianFemaleVoice(window.speechSynthesis.getVoices());
+    if (voice) utterance.voice = voice;
+    window.speechSynthesis.speak(utterance);
   }
 
   function open(storyId: string, listen = true) {
@@ -186,7 +224,8 @@ export default function StoryExperience({
     setPoint(null);
     setPlayOnOpen(listen);
     const chosen = pins.find((pin) => pin.id === storyId);
-    if (listen && chosen && !chosen.audioType && chosen.text) speak(chosen);
+    // Only one voice at a time: the narration audio (or the recording) plays by itself.
+    if (listen && chosen && !chosen.narration_audio && !chosen.audioType && chosen.text) speak(chosen);
     scrollToPanel();
   }
 
@@ -215,9 +254,39 @@ export default function StoryExperience({
     setClip(null);
     setAiAssisted(false);
     setLookFor("");
+    setFound(null);
+  }
+
+  // Gemini searches the web for where the narration can be checked. Nothing is saved:
+  // the contributor opens a page and pastes its address as the source if it fits.
+  async function findSources() {
+    if (!title.trim() && !text.trim()) {
+      setMessage("Write a title or the narration first, then Gemini can look for sources.");
+      return;
+    }
+    setThinking("sources");
+    setMessage("");
+    try {
+      const response = await fetch(endpoint + "/suggest", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "sources", title, text }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Gemini could not search this time.");
+      setFound(result as FoundSources);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Gemini could not search this time.");
+    } finally {
+      setThinking("");
+    }
   }
 
   async function askGemini(mode: "ideas" | "draft") {
+    if (mode === "draft" && !title.trim()) {
+      setMessage("Type a title for the spot first (or pick a Gemini suggestion), so Gemini knows what to write about.");
+      return;
+    }
     setThinking(mode);
     setMessage("");
     try {
@@ -249,21 +318,27 @@ export default function StoryExperience({
     basket.set("title", title.trim());
     basket.set("text", text.trim());
     basket.set("label", label);
-    if (label === "documented") basket.set("source", source.trim());
+    if (source.trim()) basket.set("source", source.trim());
     basket.set("position", JSON.stringify(point));
     basket.set("view", view);
     if (aiAssisted) basket.set("ai_assisted", "1");
     if (clip) basket.set("audio", clip, "recording");
+    if (admin) basket.set("reviewer", reviewerName());
     setSaving(true);
     setMessage("");
     try {
-      const response = await fetch(endpoint, { method: "POST", body: basket });
+      const response = await fetch(endpoint, {
+        method: "POST",
+        body: basket,
+        ...(admin ? { headers: { "x-admin-token": getAdminToken() } } : {}),
+      });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Could not send the story.");
+      if (!response.ok) throw new Error(result.error || "Could not send the hotspot.");
       setPins((current) => [...current, result as Story]);
       resetForm();
-      setNotice("Thanks. Your story is pinned and shows as Unverified until an admin reviews it.");
-      open(result.id, false);
+      onAdded?.(result as Story);
+      setNotice(admin ? "Hotspot added and approved." : "Thanks. Your hotspot is pinned and shows as Unverified until an admin reviews it.");
+      if (!admin) open(result.id, false);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not send the story.");
     } finally {
@@ -299,14 +374,25 @@ export default function StoryExperience({
           View source
         </a>
       )}
-      {story.audioType ? (
-        <audio key={story.id} controls autoPlay={playOnOpen} preload="none" src={endpoint + "?audio=" + story.id} className="w-full" />
-      ) : (
-        story.text && (
+      {story.narration_audio && (
+        <div className="space-y-1">
+          <p className="text-xs uppercase tracking-wide text-cream/65">Narration</p>
+          <audio key={story.id + ":narration"} controls autoPlay={playOnOpen} preload="none" src={endpoint + "?narration=" + story.id} className="w-full" />
+        </div>
+      )}
+      {story.audioType && (
+        <div className="space-y-1">
+          <p className="text-xs uppercase tracking-wide text-cream/65">Contributor&apos;s recording</p>
+          <audio key={story.id + ":voice"} controls autoPlay={playOnOpen && !story.narration_audio} preload="none" src={endpoint + "?audio=" + story.id} className="w-full" />
+        </div>
+      )}
+      {!story.narration_audio && story.text && (
+        <div className="space-y-1">
           <button type="button" className="btn-ghost" onClick={() => speak(story)}>
             Listen
           </button>
-        )
+          <p className="text-xs text-cream/60">The narration audio is being prepared; this reads it with your device&apos;s voice.</p>
+        </div>
       )}
       <p className="text-xs text-cream/65">
         {storyStatus(story) === "approved"
@@ -325,7 +411,7 @@ export default function StoryExperience({
       }}
     >
       <div className="flex items-start justify-between gap-3">
-        <h3 className="poster-title text-2xl text-gold-pale">Story for this spot</h3>
+        <h3 className="poster-title text-2xl text-gold-pale">Hotspot narration</h3>
         <button type="button" onClick={resetForm} className="grid size-11 shrink-0 place-items-center rounded-full border border-cream/30 text-xl" aria-label="Cancel story">
           ×
         </button>
@@ -337,17 +423,18 @@ export default function StoryExperience({
         </label>
         {lookFor && <p className="text-xs text-cream/70">Gemini tip: {lookFor}</p>}
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn-ghost" disabled={busy || !title.trim()} onClick={() => void askGemini("draft")}>
-            {thinking === "draft" ? "Drafting…" : "Draft with Gemini"}
+          <button type="button" className="btn-ghost" disabled={busy} onClick={() => void askGemini("draft")}>
+            {thinking === "draft" ? "Drafting…" : "Draft narration with Gemini"}
           </button>
         </div>
+        {!title.trim() && <p className="text-xs text-cream/70">Type a title, then Gemini can draft the narration for you.</p>}
         {aiAssisted && (
           <p className="rounded-xl border border-gold-soft/40 bg-gold-soft/10 p-3 text-xs leading-relaxed">
             Gemini drafted this text. Check every sentence and edit it before sending; an admin reviews it before it counts as verified.
           </p>
         )}
         <label className="block text-sm">
-          Story
+          Narration
           <textarea
             value={text}
             onChange={(event) => setText(event.target.value)}
@@ -367,11 +454,76 @@ export default function StoryExperience({
             ))}
           </select>
         </label>
-        {label === "documented" && (
-          <label className="block text-sm">
-            Public source link
-            <input value={source} onChange={(event) => setSource(event.target.value)} type="url" maxLength={2048} required className={field} />
-          </label>
+        <label className="block text-sm">
+          Source link {label === "documented" ? "(required for Documented)" : "(optional)"}
+          <input
+            value={source}
+            onChange={(event) => setSource(event.target.value)}
+            type="url"
+            inputMode="url"
+            maxLength={2048}
+            required={label === "documented"}
+            placeholder="https://… a page that supports this"
+            className={field}
+          />
+        </label>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void findSources()}>
+          {thinking === "sources" ? "Searching…" : "Find sources with Gemini"}
+        </button>
+        {found && (
+          <div className="space-y-2 rounded-xl border border-cream/20 bg-black/25 p-3 text-sm">
+            <div className="flex items-start justify-between gap-3">
+              <p className="font-semibold text-gold-pale">Gemini&apos;s search (not saved)</p>
+              <button type="button" className="text-xs underline" onClick={() => setFound(null)}>
+                Close
+              </button>
+            </div>
+            {found.text && <p className="leading-relaxed text-cream/90">{found.text}</p>}
+            {found.citations.length > 0 ? (
+              <ul className="space-y-1">
+                {found.citations.map((citation) => (
+                  <li key={citation.url}>
+                    <a href={citation.url} target="_blank" rel="noopener noreferrer" className="break-words text-gold-pale underline">
+                      {citation.title} ↗
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              !found.checked?.length && <p className="text-cream/70">No web pages were cited.</p>
+            )}
+            {found.checked && found.checked.length > 0 && (
+              <ul className="space-y-2">
+                {found.checked.map((page) => (
+                  <li key={page.url} className="flex flex-wrap items-center gap-2">
+                    <a href={page.url} target="_blank" rel="noopener noreferrer" className="min-w-0 flex-1 break-words text-gold-pale underline">
+                      {page.title} ↗
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setSource(page.url)}
+                      className={`min-h-9 rounded-full border px-3 text-xs ${source === page.url ? "border-gold-soft bg-gold-soft text-night" : "border-gold-soft/50 text-gold-pale"}`}
+                    >
+                      {source === page.url ? "Used as source" : "Use this source"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {found.searchSuggestionsHtml.map((html, index) => (
+              <iframe
+                key={index}
+                title="Google search suggestions"
+                sandbox="allow-popups allow-popups-to-escape-sandbox"
+                srcDoc={`<base target="_blank">${html}`}
+                className="h-24 w-full rounded-lg border-0 bg-white"
+              />
+            ))}
+            <p className="text-xs text-cream/70">
+              Open a page and read it. If it really supports your narration, copy the page&apos;s address from your browser
+              into Source link above.
+            </p>
+          </div>
         )}
         <button type="button" className="btn-ghost" disabled={asking} onClick={() => void record()}>
           {asking ? "Requesting microphone…" : recording ? "Stop recording" : clip ? "Record again" : "Record voice"}
@@ -388,10 +540,12 @@ export default function StoryExperience({
           </div>
         )}
         <p className="text-xs leading-relaxed text-cream/75">
-          Your story appears straight away, labelled Unverified, until an admin approves it. Leave out private details and only record voices with permission.
+          {admin
+            ? "Hotspots you add here are approved straight away."
+            : "Your hotspot appears straight away, labelled Unverified, until an admin approves it. Leave out private details and only record voices with permission."}
         </p>
         <button type="submit" className="btn-gold w-full" disabled={busy}>
-          {saving ? "Sending…" : "Send for review"}
+          {saving ? "Sending…" : admin ? "Add hotspot" : "Send for review"}
         </button>
       </fieldset>
     </form>
@@ -400,11 +554,11 @@ export default function StoryExperience({
   const ideaPicker = placing && (
     <div className="space-y-3 rounded-2xl border border-cream/20 bg-night/90 p-4 text-cream">
       <p className="text-sm">
-        {view === "splat" ? "Drag the crosshair onto the spot (or tap the spot), then tap Pin here." : "Tap the spot in the viewer to pin your story."}
+        {view === "splat" ? "Drag the crosshair onto the spot (or tap the spot), then tap Pin here." : "Tap the spot in the viewer to pin your hotspot."}
       </p>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
         <button type="button" className="btn-ghost" disabled={Boolean(thinking)} onClick={() => void askGemini("ideas")}>
-          {thinking === "ideas" ? "Thinking…" : "Suggest spots with Gemini"}
+          {thinking === "ideas" ? "Thinking…" : "Suggest hotspots with Gemini"}
         </button>
       </div>
       {ideas.length > 0 && (
@@ -444,7 +598,7 @@ export default function StoryExperience({
       disabled={asking || recording || saving}
       onClick={() => (placing ? setPlacing(false) : startPlacing())}
     >
-      {placing ? "Cancel" : "Add a story"}
+      {placing ? "Cancel" : "Add a hotspot"}
     </button>
   );
 
@@ -477,7 +631,7 @@ export default function StoryExperience({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-cream/85">{placing ? "Tap a spot in the viewer to pin your story." : "Tap a spot to hear its story."}</p>
+        <p className="text-sm text-cream/85">{placing ? "Tap a spot in the viewer to pin your hotspot." : "Tap a hotspot to hear its narration."}</p>
         {toggle}
       </div>
       {ideaPicker}

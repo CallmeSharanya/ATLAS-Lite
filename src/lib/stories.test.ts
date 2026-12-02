@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { displayLabel, reviewStory, storyFromDraft, storyStatus, visibleStories, type Story } from "./stories.ts";
+import { displayLabel, editStory, reviewStory, storyFromDraft, storyStatus, visibleStories, type Story } from "./stories.ts";
 
 const base: Story = {
   id: "00000000-0000-0000-0000-000000000000",
@@ -52,4 +52,22 @@ test("a Gemini draft becomes one story, documented only with a checked link", ()
   assert.equal(draft.label, "documented");
   assert.equal(draft.source, "https://asi.nic.in/x");
   assert.equal(storyFromDraft([{ text: "A local tale.", label: "documented", proposed: [] }]).label, "unverified");
+});
+
+test("an admin edit changes only the given fields and keeps the rules", () => {
+  const edited = editStory(base, { title: " Main gate ", label: "oral_tradition", source: "" }, "2026-12-02T00:00:00Z");
+  assert.equal(edited.title, "Main gate");
+  assert.equal(edited.text, base.text);
+  assert.equal(edited.label, "oral_tradition");
+  assert.equal(edited.source, undefined);
+  assert.equal(edited.edited_at, "2026-12-02T00:00:00Z");
+  assert.equal(edited.status, base.status);
+});
+
+test("an admin edit cannot leave a broken story", () => {
+  assert.throws(() => editStory(base, { title: "" }, "now"), /title/);
+  assert.throws(() => editStory(base, { source: "" }, "now"), /source/);
+  assert.throws(() => editStory(base, { source: "javascript:alert(1)" }, "now"), /web link/);
+  assert.throws(() => editStory(base, { label: "rumour" }, "now"), /label/);
+  assert.throws(() => editStory({ ...base, label: "unverified" }, { text: " " }, "now"), /narration/);
 });

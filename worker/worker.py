@@ -473,6 +473,54 @@ class Worker:
                     continue
                 self.create_audio(place_id, hotspot_id, language, narration)
 
+    def make_story_audio(self) -> None:
+        """Spoken narration for hotspots added on the view (visitor requests and the admin's).
+
+        Made for pending and approved hotspots, so the uploader and the admin can listen
+        before review; never for disapproved ones. An edit changes the file name, so new
+        audio is made and the stale file removed. One failure (e.g. no network for gTTS)
+        is logged and retried on the next run instead of stopping the worker.
+        """
+        for place_id, meta in self.place_records():
+            if meta.get("status") != "ready" and not meta.get("pending_refinement"):
+                continue
+            prefix = f"places/{place_id}/content/stories/"
+            keys = set(self.iter_keys(prefix))
+            for key in sorted(keys):
+                match = ops.STORY_JSON_RE.match(key)
+                if not match:
+                    continue
+                story_id = match.group(2)
+                try:
+                    story = self.get_json(key)
+                    if not isinstance(story, dict) or story.get("status") == "rejected":
+                        continue
+                    title = str(story.get("title") or "")
+                    text = str(story.get("text") or "")
+                    if not text.strip():
+                        continue
+                    audio_key = ops.story_narration_key(place_id, story_id, title, text)
+                    if audio_key in keys:
+                        continue
+                    self.create_story_audio(place_id, story_id, title, text, audio_key)
+                    for stale in keys:
+                        if stale.startswith(f"{prefix}{story_id}.narration.") and stale != audio_key:
+                            self.s3.delete_object(Bucket=self.config.bucket, Key=stale)
+                except Exception as error:  # noqa: BLE001 - keep the worker running
+                    logger.warning("place=%s story=%s step=story_audio_failed error=%s", place_id, story_id, error)
+
+    def create_story_audio(self, place_id: str, story_id: str, title: str, text: str, audio_key: str) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as output:
+            temp_path = Path(output.name)
+        try:
+            logger.info("place=%s story=%s step=story_audio", place_id, story_id)
+            spoken = f"{title.strip()}. {text.strip()}" if title.strip() else text.strip()
+            gTTS(text=spoken, **ops.NARRATION_GTTS).save(str(temp_path))
+            self.s3.upload_file(str(temp_path), self.config.bucket, audio_key, ExtraArgs={"ContentType": "audio/mpeg"})
+            self.audit("story_audio.created", place_id, {"story": story_id})
+        finally:
+            temp_path.unlink(missing_ok=True)
+
     def create_audio(
         self, place_id: str, hotspot_id: str, language: str, narration: dict[str, Any]
     ) -> None:
@@ -493,7 +541,9 @@ class Worker:
             temp_path = Path(output.name)
         try:
             logger.info("place=%s hotspot=%s step=audio language=%s", place_id, hotspot_id, language)
-            gTTS(text=" ".join(parts), lang=language).save(str(temp_path))
+            # English narration uses the same Indian English female voice as hotspot narration.
+            voice = ops.NARRATION_GTTS if language == "en" else {"lang": language}
+            gTTS(text=" ".join(parts), **voice).save(str(temp_path))
             self.s3.upload_file(
                 str(temp_path),
                 self.config.bucket,
@@ -576,6 +626,7 @@ class Worker:
     def run_once(self, force_tiering: bool = False) -> None:
         self.process_pending_uploads()
         self.make_audio()
+        self.make_story_audio()
         due = self.last_tiering is None or datetime.now(timezone.utc) - self.last_tiering >= timedelta(
             minutes=self.config.tier_every_minutes
         )

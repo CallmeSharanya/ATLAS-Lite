@@ -210,3 +210,21 @@ def change_class(s3: Any, bucket: str, key: str, storage_class: str) -> None:
         StorageClass=storage_class,
         MetadataDirective="COPY",
     )
+
+
+STORY_JSON_RE = re.compile(r"^places/([^/]+)/content/stories/([0-9a-f-]{36})\.json$")
+
+
+# gTTS Indian English (female) voice: lang "en" served from google.co.in.
+NARRATION_VOICE = "en-IN"
+NARRATION_GTTS = {"lang": "en", "tld": "co.in"}
+
+
+def story_narration_fingerprint(title: str, text: str) -> str:
+    """Same value as narrationFingerprint in src/lib/storyAudio.ts (includes the voice)."""
+    return hashlib.sha256((title + "\n" + text + "\n" + NARRATION_VOICE).encode("utf-8")).hexdigest()[:16]
+
+
+def story_narration_key(place_id: str, story_id: str, title: str, text: str) -> str:
+    fingerprint = story_narration_fingerprint(title, text)
+    return f"places/{place_id}/content/stories/{story_id}.narration.{fingerprint}.mp3"

@@ -56,6 +56,7 @@ export default function SplatViewer({
   const markers = useRef(new Map<string, HTMLButtonElement>());
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const selectSide = useRef<((side: ReconstructionSide) => void) | null>(null);
+  const facePin = useRef<((point: [number, number, number]) => void) | null>(null);
   const [loadMs, setLoadMs] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,6 +66,11 @@ export default function SplatViewer({
   useEffect(() => {
     if (viewSide && loadMs !== null) selectSide.current?.(viewSide);
   }, [viewSide, loadMs]);
+
+  useEffect(() => {
+    const pin = storyRef.current?.pins.find((item) => item.id === stories?.focus);
+    if (pin && loadMs !== null) facePin.current?.(pin.position);
+  }, [stories?.focus, loadMs]);
 
   useEffect(() => {
     let disposed = false;
@@ -192,6 +198,15 @@ export default function SplatViewer({
 
           selectSide.current = (side) => {
             const position = new pc.Vec3(...sideDirections[side]).normalize().mulScalar(distance).add(worldCenter);
+            controls?.reset(worldCenter, position);
+          };
+          // Look at the model from the side the pin is on, so the pin faces the camera.
+          facePin.current = (point) => {
+            const direction = new pc.Vec3(...point).sub(worldCenter);
+            if (direction.length() < 1e-6) direction.set(0, 0, 1);
+            direction.normalize();
+            direction.y += 0.25;
+            const position = direction.normalize().mulScalar(distance).add(worldCenter);
             controls?.reset(worldCenter, position);
           };
           if (kind === "mesh" && camera.camera) {

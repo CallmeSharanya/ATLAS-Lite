@@ -29,6 +29,10 @@ export type Story = {
   reviewer?: string;
   reviewed_at?: string;
   review_note?: string;
+  /** Set when an admin changed the contributor's text. */
+  edited_at?: string;
+  /** Not stored: true when the worker's spoken narration matches the current title and text. */
+  narration_audio?: boolean;
 };
 
 export type StoryControls = {
@@ -36,6 +40,8 @@ export type StoryControls = {
   placing: boolean;
   onPlace: (point: StoryPoint) => void;
   onOpen: (id: string) => void;
+  /** Turn the view to face this story's pin (admin "Show on view"). */
+  focus?: string | null;
 };
 
 export const STORY_LABELS: Record<StoryLabel, string> = {
@@ -79,6 +85,36 @@ export function reviewStory(story: Story, decision: unknown, reviewer: unknown, 
     reviewed_at: now,
     ...(reason ? { review_note: reason } : { review_note: undefined }),
   };
+}
+
+export type StoryEdit = { title?: unknown; text?: unknown; label?: unknown; source?: unknown };
+
+/**
+ * An admin's correction of a request: title, narration text, claim label and
+ * source link. Fields left out keep their value. Throws an Error with a
+ * plain-language message when the result would not be a valid story.
+ */
+export function editStory(story: Story, edit: StoryEdit, now: string): Story {
+  const pick = (value: unknown, fallback: string) => (value === undefined ? fallback : String(value ?? "").trim());
+  const title = pick(edit.title, story.title);
+  const text = pick(edit.text, story.text);
+  const label = edit.label === undefined ? story.label : edit.label;
+  const source = pick(edit.source, story.source ?? "");
+  if (!title || title.length > 100) throw new Error("Give the hotspot a short title (up to 100 characters).");
+  if (text.length > 3000) throw new Error("Keep the narration under 3,000 characters.");
+  if (!text && !story.audioType) throw new Error("Write the narration text.");
+  if (label !== "documented" && label !== "oral_tradition" && label !== "unverified") throw new Error("Choose a claim label.");
+  if (source) {
+    let link: URL | undefined;
+    try {
+      link = new URL(source);
+    } catch {
+      // Reported below.
+    }
+    if (!link || !["https:", "http:"].includes(link.protocol) || source.length > 2048) throw new Error("The source must be a web link (https://…).");
+  }
+  if (label === "documented" && !source) throw new Error("Add a source link for a documented claim.");
+  return { ...story, title, text, label, source: source || undefined, edited_at: now };
 }
 
 export type DraftClaimInput = { text: string; label: string; proposed: Array<{ url: string }> };

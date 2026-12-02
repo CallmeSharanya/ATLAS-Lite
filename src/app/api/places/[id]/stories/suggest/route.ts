@@ -7,6 +7,10 @@
  *   Every link Gemini proposes is opened on the server and kept only if the
  *   page exists and mentions the topic; with no working link the draft is
  *   labelled unverified. The contributor edits it, and an admin still reviews it.
+ * - {mode: "sources", title, text}: where the narration can be checked (Gemini
+ *   grounded with Google Search) -> {text, citations, searchSuggestionsHtml}.
+ *   Shown to the contributor only, never stored (Gemini API terms); they open a
+ *   page and paste its address as the source if it really supports the text.
  */
 
 import { NextResponse } from "next/server";
@@ -21,6 +25,22 @@ import { storyFromDraft, visibleStories } from "@/lib/stories";
 export const runtime = "nodejs";
 
 const MAX_IDEAS = 6;
+
+/** The http(s) URLs in Gemini's JSON reply (tolerates code fences or extra text). */
+function proposedUrls(reply: string): string[] {
+  const start = reply.indexOf("[");
+  const end = reply.lastIndexOf("]");
+  let items: unknown = [];
+  try {
+    items = JSON.parse(start >= 0 && end > start ? reply.slice(start, end + 1) : "[]");
+  } catch {
+    items = [];
+  }
+  const urls = (Array.isArray(items) ? items : [])
+    .map((item) => (item && typeof item === "object" && "url" in item ? String((item as { url: unknown }).url) : ""))
+    .filter((url) => /^https?:\/\//.test(url));
+  return [...new Set(urls)];
+}
 
 export async function POST(
   request: Request,
@@ -60,7 +80,56 @@ export async function POST(
       return NextResponse.json({ ...storyFromDraft(claims), dropped }, { headers: { "cache-control": "no-store" } });
     }
 
-    throw new PlaceInputError('Ask for "ideas" or a "draft".');
+    if (body?.mode === "sources") {
+      const title = typeof body.title === "string" ? body.title.trim().slice(0, 100) : "";
+      const text = typeof body.text === "string" ? body.text.trim().slice(0, 900) : "";
+      if (!title && !text) throw new PlaceInputError("Write a title or the narration first, then search for sources.");
+      const prompt = [
+        `Heritage site: "${place.name}".`,
+        `Spot: "${title}".`,
+        text ? `Claim: "${text}"` : "Find reliable information about this spot.",
+        "Search the web for reliable sources that confirm or contradict this.",
+        "Prefer the Archaeological Survey of India, state archaeology departments, gazetteers,",
+        "inscription volumes, academic papers and museum or university pages over blogs.",
+        "In 2 to 4 short sentences, say whether it is supported, contradicted or unclear,",
+        "and what the best sources say. Do not make up facts that are not in the sources.",
+      ].join("\n");
+      try {
+        const result = await askGemini(prompt, { search: true });
+        return NextResponse.json({ ...result, checked: [] }, { headers: { "cache-control": "no-store" } });
+      } catch {
+        // Google Search grounding is unavailable (e.g. free-plan quota). Fall back to links
+        // Gemini proposes, each opened here and kept only if the page exists and is on topic.
+        const spot = title || text.slice(0, 100);
+        const result = await askGemini(
+          [
+            `Heritage site: "${place.name}". Spot: "${spot}".`,
+            text ? `Narration to support: "${text}"` : "",
+            "List up to 8 real, existing web pages with reliable information about this spot or this site:",
+            "the site's official website and its pages, the Archaeological Survey of India, state or city tourism",
+            "departments, Wikipedia, newspapers, academic, museum or university pages. Only give URLs you are confident exist.",
+            'Reply with JSON only: [{"url": "https://...", "title": "..."}]',
+          ].join("\n")
+        );
+        const urls = proposedUrls(result.text).slice(0, 8);
+        // On topic: the page mentions the site (or the spot) by name.
+        const words = keywords(place.name, spot);
+        const checked = (await Promise.all(urls.map((url) => verifyProposedSource(url, words, 1)))).filter((page) => page !== null);
+        return NextResponse.json(
+          {
+            text: checked.length
+              ? "Web search is unavailable right now, so these are pages Gemini suggested. Each one was opened and mentions this place, but read it to check it supports your narration before using it."
+              : "Web search is unavailable right now and none of the pages Gemini suggested could be confirmed. Search the web yourself and paste a page's address.",
+            citations: [],
+            searchSuggestionsHtml: [],
+            checked: checked.map((page) => ({ url: page.url, title: page.title || page.site })),
+          },
+          { headers: { "cache-control": "no-store" } }
+        );
+      }
+    }
+
+    throw new PlaceInputError('Ask for "ideas", a "draft" or "sources".');
   } catch (error) {
     return errorResponse(error, "Unable to get suggestions");
   }

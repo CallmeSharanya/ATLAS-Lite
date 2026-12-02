@@ -36,6 +36,11 @@ export default function PanoramaViewer({ url, initialYaw = 0, stories }: { url: 
   const markers = useRef(new Map<string, HTMLButtonElement>());
   const refresh = useRef<() => void>(null);
   useEffect(() => { refresh.current?.(); }, [stories?.pins]);
+  const lookAt = useRef<((point: StoryPoint) => void) | null>(null);
+  useEffect(() => {
+    const pin = storyRef.current?.pins.find((item) => item.id === stories?.focus);
+    if (pin) lookAt.current?.(pin.position);
+  }, [stories?.focus]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [message, setMessage] = useState("Loading 360° view…");
 
@@ -111,6 +116,14 @@ export default function PanoramaViewer({ url, initialYaw = 0, stories }: { url: 
         marker.style.top = (1 - y) * 50 + "%";
       }
     }
+
+    lookAt.current = (point) => {
+      yaw = Math.atan2(point[0], point[2]);
+      pitch = Math.max(-1.54, Math.min(1.54, Math.atan2(point[1], Math.hypot(point[0], point[2]))));
+      draw();
+    };
+    const focused = storyRef.current?.pins.find((item) => item.id === storyRef.current?.focus);
+    if (focused) lookAt.current(focused.position);
 
     function rotate(deltaYaw: number, deltaPitch: number) {
       yaw = (yaw + deltaYaw) % (2 * Math.PI);
